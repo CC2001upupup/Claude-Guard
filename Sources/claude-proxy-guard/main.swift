@@ -1,0 +1,3 @@
+import GuardCore
+
+GuardCLI.main()

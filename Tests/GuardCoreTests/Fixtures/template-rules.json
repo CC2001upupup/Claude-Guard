@@ -1,0 +1,564 @@
+{
+ "rules": [
+  {
+   "index": 0,
+   "type": "DomainSuffix",
+   "payload": "claude.ai",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 1,
+   "type": "DomainSuffix",
+   "payload": "claude.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 2,
+   "type": "DomainSuffix",
+   "payload": "anthropic.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 3,
+   "type": "DomainSuffix",
+   "payload": "anthropic.ai",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 4,
+   "type": "DomainSuffix",
+   "payload": "claudeusercontent.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 5,
+   "type": "DomainSuffix",
+   "payload": "claudemcpcontent.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 6,
+   "type": "DomainSuffix",
+   "payload": "claudemcpclient.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 7,
+   "type": "DomainSuffix",
+   "payload": "claude.app",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 8,
+   "type": "DomainSuffix",
+   "payload": "claude.dev",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 9,
+   "type": "DomainSuffix",
+   "payload": "clau.de",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 10,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,claude.ai))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 11,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,claude.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 12,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,anthropic.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 13,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,anthropic.ai))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 14,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,claudeusercontent.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 15,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,claudemcpcontent.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 16,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,claudemcpclient.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 17,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,claude.app))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 18,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,claude.dev))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 19,
+   "type": "AND",
+   "payload": "((Network,udp) && (DomainSuffix,clau.de))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 20,
+   "type": "AND",
+   "payload": "((OR,((ProcessName,Claude) || (ProcessName,Claude Helper) || (ProcessName,Claude Helper (Renderer)) || (ProcessName,Claude Helper (GPU)) || (ProcessName,Claude Helper (Plugin)) || (ProcessPathRegex,^/Applications/Claude[.]app/.*) || (ProcessPathRegex,^/Users/[^/]+/Applications/Claude[.]app/.*) || (ProcessPathRegex,^/Users/[^/]+/Library/Application Support/Claude/claude-code[^/]*/.*/claude$) || (ProcessPathRegex,^/Users/[^/]+/[.]local/share/claude/versions/.*) || (ProcessPathRegex,^/Users/[^/]+/[.]local/bin/claude$) || (ProcessPathRegex,^/(opt/homebrew|usr/local)/bin/claude$) || (ProcessPathRegex,^/(opt/homebrew|usr/local)/Caskroom/claude-code.*/claude$))) && (OR,((IPCIDR,127.0.0.0/8) || (IPCIDR,10.0.0.0/8) || (IPCIDR,172.16.0.0/12) || (IPCIDR,192.168.0.0/16) || (IPCIDR,169.254.0.0/16))))",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 21,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessName,Claude))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 22,
+   "type": "ProcessName",
+   "payload": "Claude",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 23,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessName,Claude Helper))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 24,
+   "type": "ProcessName",
+   "payload": "Claude Helper",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 25,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessName,Claude Helper (Renderer)))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 26,
+   "type": "ProcessName",
+   "payload": "Claude Helper (Renderer)",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 27,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessName,Claude Helper (GPU)))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 28,
+   "type": "ProcessName",
+   "payload": "Claude Helper (GPU)",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 29,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessName,Claude Helper (Plugin)))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 30,
+   "type": "ProcessName",
+   "payload": "Claude Helper (Plugin)",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 31,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessPathRegex,^/Applications/Claude[.]app/.*))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 32,
+   "type": "ProcessPathRegex",
+   "payload": "^/Applications/Claude[.]app/.*",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 33,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessPathRegex,^/Users/[^/]+/Applications/Claude[.]app/.*))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 34,
+   "type": "ProcessPathRegex",
+   "payload": "^/Users/[^/]+/Applications/Claude[.]app/.*",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 35,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessPathRegex,^/Users/[^/]+/Library/Application Support/Claude/claude-code[^/]*/.*/claude$))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 36,
+   "type": "ProcessPathRegex",
+   "payload": "^/Users/[^/]+/Library/Application Support/Claude/claude-code[^/]*/.*/claude$",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 37,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessPathRegex,^/Users/[^/]+/[.]local/share/claude/versions/.*))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 38,
+   "type": "ProcessPathRegex",
+   "payload": "^/Users/[^/]+/[.]local/share/claude/versions/.*",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 39,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessPathRegex,^/Users/[^/]+/[.]local/bin/claude$))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 40,
+   "type": "ProcessPathRegex",
+   "payload": "^/Users/[^/]+/[.]local/bin/claude$",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 41,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessPathRegex,^/(opt/homebrew|usr/local)/bin/claude$))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 42,
+   "type": "ProcessPathRegex",
+   "payload": "^/(opt/homebrew|usr/local)/bin/claude$",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 43,
+   "type": "AND",
+   "payload": "((Network,udp) && (ProcessPathRegex,^/(opt/homebrew|usr/local)/Caskroom/claude-code.*/claude$))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 44,
+   "type": "ProcessPathRegex",
+   "payload": "^/(opt/homebrew|usr/local)/Caskroom/claude-code.*/claude$",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 45,
+   "type": "DomainSuffix",
+   "payload": "example.com",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 46,
+   "type": "ProcessName",
+   "payload": "WeChat",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 47,
+   "type": "OR",
+   "payload": "((Network,udp) || (AND,((Domain,a.example) && (DstPort,80/8000-9000))))",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 48,
+   "type": "NOT",
+   "payload": "(!(DomainSuffix,claude.ai))",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 49,
+   "type": "SubRules",
+   "payload": "(NETWORK,tcp)",
+   "proxy": "sub1",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 50,
+   "type": "DomainRegex",
+   "payload": "^a(b|c).*com$",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 51,
+   "type": "DomainWildcard",
+   "payload": "*.foo.com",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 52,
+   "type": "ProcessPathWildcard",
+   "payload": "/usr/*/wget",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 53,
+   "type": "DomainSuffix",
+   "payload": "x.com",
+   "proxy": "PASS",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 54,
+   "type": "IPCIDR",
+   "payload": "fc00::/7",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 55,
+   "type": "Match",
+   "payload": "",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  }
+ ]
+}

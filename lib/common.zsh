@@ -3,9 +3,31 @@ GUARD_DIRECTORY="$HOME/Library/Application Support/ClaudeProxyGuard"
 GUARD_AGENT="$HOME/Library/LaunchAgents/$GUARD_LABEL.plist"
 GUARD_DOMAIN="gui/$(/usr/bin/id -u)"
 
+# 停用安装：把整个安装目录和启动项移到带日期的文件夹，不直接删除任何文件。
+guard_retire_installation() {
+    local base retired suffix=0
+    base="${GUARD_DIRECTORY}-已停用-$(/bin/date +%Y%m%d-%H%M%S)"
+    retired="$base"
+    while [[ -e "$retired" || -L "$retired" ]]; do
+        suffix=$((suffix + 1))
+        retired="$base-$suffix"
+    done
+    if [[ -d "$GUARD_DIRECTORY" && ! -L "$GUARD_DIRECTORY" ]]; then
+        /bin/mv "$GUARD_DIRECTORY" "$retired" || return 1
+    else
+        /bin/mkdir -m 700 "$retired" || return 1
+    fi
+    if [[ -f "$GUARD_AGENT" && ! -L "$GUARD_AGENT" ]]; then
+        /bin/mv "$GUARD_AGENT" "$retired/" || return 1
+    fi
+    print -r -- "$retired"
+}
+
 guard_build() {
-    local project="$1" output="$2" built_version
-    /usr/bin/xcrun swiftc -O "$project/src/ClaudeProxyGuard.swift" -o "$output" || return 1
+    local project="$1" output="$2" build_directory="${2:h}/build" built_version
+    /usr/bin/xcrun swift build -c release --package-path "$project" --scratch-path "$build_directory" \
+        --product claude-proxy-guard || return 1
+    /bin/cp "$build_directory/release/claude-proxy-guard" "$output" || return 1
     /usr/bin/codesign --force --sign - --identifier "$GUARD_LABEL" "$output" || return 1
     /usr/bin/codesign --verify --strict "$output" || return 1
     built_version=$("$output" --version) || return 1
@@ -14,6 +36,64 @@ guard_build() {
         return 1
     }
     "$output" --self-test || return 1
+}
+
+# 用新程序对实时代理状态做一次只读检查。
+guard_require_protected() {
+    local binary="$1" settings="$2" report="$3" decision pin detail binding warning offline selection
+    "$binary" --config "$settings" --status > "$report" || return 1
+    decision=$(/usr/bin/plutil -extract decision raw -o - "$report") || return 1
+    pin=$(/usr/bin/plutil -extract pinnedCheck raw -o - "$report" 2>/dev/null) || pin=''
+    binding=$(/usr/bin/plutil -extract listenerCheck raw -o - "$report" 2>/dev/null) || binding=''
+    warning=$(/usr/bin/plutil -extract warning raw -o - "$report" 2>/dev/null) || warning=''
+    offline=$(/usr/bin/plutil -extract offlineReason raw -o - "$report" 2>/dev/null) || offline=''
+    selection=$(/usr/bin/plutil -extract pinnedSelection raw -o - "$report" 2>/dev/null) || selection=''
+    if [[ -z "$warning" && -z "$offline" && -n "$selection" && "$selection" != (REJECT|not-verified) ]]; then
+        if [[ "$decision" == protected && "$pin" == ok && "$binding" == verified ]]; then
+            print -r -- '专用入口已由现有连接核验。'
+            return 0
+        fi
+        # 没有连接时不主动探测，只能确认静态配置，不能说入口已核验。
+        if [[ "$decision" == configured-awaiting-connection && "$pin" == awaiting-connection && "$binding" == awaiting-connection ]]; then
+            print -r -- '专用入口待连接核验：节点、规则、TUN 和端口归属均已通过，但还没有连接能证实入口绑定。'
+            print -r -- 'Claude Code 首次经专用端口联网时，Guard 会自动核验。绑定不符会按当前动作模式处理。'
+            return 0
+        fi
+    fi
+    detail=$(/usr/bin/plutil -extract verificationDetail raw -o - "$report" 2>/dev/null) || detail=''
+    # 其他检查都通过、只是节点不可用时，explanation 会写“检查通过”，所以单独说明原因。
+    # 还有其他故障时走下面的完整提示，避免掩盖。
+    [[ -z "$warning" && "$decision" == (configured-awaiting-connection|protected-offline) ]] && case "$offline" in
+        selector-reject)
+            print -u2 '当前检查未通过：专用组选中了 REJECT，Claude 的流量会被全部拦下。请先在 Clash Verge 中选择节点。'
+            return 1 ;;
+        node-reported-offline)
+            print -u2 -r -- "当前检查未通过：Clash 报告节点 ${selection} 离线。请换一个节点，或等它恢复后重试。"
+            return 1 ;;
+    esac
+    print -u2 -r -- "当前检查未通过：$(/usr/bin/plutil -extract explanation raw -o - "$report")（$decision${pin:+，$pin}${detail:+，$detail}）"
+    print -u2 -r -- "专用入口核验结果为 ${binding:-未知}${warning:+，告警为 $warning}。"
+    [[ "$offline" == selector-reject ]] && print -u2 '专用组当前选中 REJECT，请先在 Clash Verge 中选择节点。'
+    [[ "$detail" == listener:outdated-clash-script ]] && print -u2 '生效规则仍来自旧版 Clash 脚本，请先换成本目录的 Claude-Clash/clash-verge.js。'
+    print -u2 '请检查 Clash Verge 的规则模式、TUN、专用入口、策略组、节点名称和分流规则。请使用配套的新版 Clash 脚本。'
+    return 1
+}
+
+guard_is_running() {
+    /bin/launchctl print "$GUARD_DOMAIN/$GUARD_LABEL" 2>/dev/null | /usr/bin/grep 'state = running' >/dev/null
+}
+
+guard_wait_running() {
+    local attempt
+    for attempt in {1..$1}; do
+        if guard_is_running; then
+            # 启动后立即崩溃的程序也会短暂显示 running，稍等再确认一次。
+            /bin/sleep 2
+            guard_is_running && return 0
+        fi
+        /bin/sleep 1
+    done
+    return 1
 }
 
 guard_write_agent() {

@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: swift build -c release
+      - run: swift test
+      - run: node --test Claude-Clash/test/rules.test.cjs
+      - run: zsh Tests/Integration/preflight.zsh
+      - name: Check shell scripts
+        run: for file in lib/common.zsh *.command; do zsh -n "$file"; done
+
+  # Homebrew has no pinned version of Mihomo, so a failure here can also mean
+  # that a new core behaves differently. Run the same command locally with any
+  # binary: python3 Tests/Integration/mihomo.py /path/to/mihomo
+  integration:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: brew install mihomo
+      - run: python3 Tests/Integration/mihomo.py "$(brew --prefix mihomo)/bin/mihomo"

@@ -4,7 +4,7 @@
 
 ```text
 请在这台目标电脑上清理旧的 Claude 本地环境和旧网络代理残留，
-为 Clash Verge Rev 与 Claude-Guard 1.2.0 做准备。
+为 Clash Verge Rev 与 Claude-Guard 2.0.0 做准备。
 只处理当前用户明确授权、能确认归属的内容。不要假设旧客户端的品牌、数量、端口、安装路径或订阅名称。
 即使电脑从未安装过旧 VPN，也应能完成其余步骤。
 
@@ -38,7 +38,7 @@
 
 三、按实际安装方式盘点 Claude 本地数据
 8. 逐个检查用过的浏览器配置。
-站点数据范围为 claude.ai、claude.com、anthropic.com、anthropic.ai、claudeusercontent.com、claudemcpcontent.com、claudemcpclient.com 及其子域名。
+站点数据范围为 claude.ai、claude.com、anthropic.com、anthropic.ai、claudeusercontent.com、claudemcpcontent.com、claudemcpclient.com、claude.app、claude.dev、clau.de 及其子域名。
 盘点这些站点的 Cookie、缓存、Local Storage、IndexedDB、Service Worker、站点授权和相关扩展授权。
 优先用浏览器提供的按站点清理功能，保留其他网站登录、书签和浏览器配置。对可能同步到其他设备的数据另行说明。
 9. 针对 Claude Desktop，

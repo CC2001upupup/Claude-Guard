@@ -7,10 +7,34 @@
   "pinnedProxy": {
     "port": 17897,
     "group": "CLAUDE_PROXY_OR_BLOCK",
-    "nodeType": "Vless",
     "allowedNodes": [
       "REPLACE_WITH_PRIMARY_NODE",
       "REPLACE_WITH_BACKUP_NODE"
-    ]
+    ],
+    "allowedNodeTypes": ["Vless"],
+    "allowedGroupTypes": ["Selector"],
+    "allowDialerProxy": false
+  },
+  "action": {
+    "mode": "enforce",
+    "countdownSeconds": 10,
+    "notifications": true,
+    "reminderSeconds": 60,
+    "cliKillGraceSeconds": 3
+  },
+  "targets": {
+    "desktop": { "enabled": true },
+    "cli": { "enabled": true },
+    "browsers": { "enabled": true }
+  },
+  "thresholds": {
+    "recheckSeconds": 30,
+    "recheckPolls": 3,
+    "coreGraceSeconds": 45,
+    "listenerRecheckSeconds": 1
+  },
+  "log": {
+    "maxBytes": 5242880,
+    "keepFiles": 3
   }
 }

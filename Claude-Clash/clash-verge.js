@@ -1,12 +1,34 @@
-// Clash Verge Rev 扩展脚本，配套 Claude-Guard 1.2.0。
+// Clash Verge Rev 扩展脚本，配套 Claude-Guard 2.0.0。
 // 只在本机副本填写节点全名。名单为空或找不到合格节点时，专用组只剩 REJECT。
 var CLAUDE_NODE_NAMES = [];
+// 允许的节点协议，小写。增加协议时同步修改 settings.json 的 pinnedProxy.allowedNodeTypes。
+var CLAUDE_NODE_TYPES = ["vless"];
 var CLAUDE_PORT = 17897;
 var CLAUDE_GROUP = "CLAUDE_PROXY_OR_BLOCK";
 var CLAUDE_LISTENER = "claude-pinned-local";
+var CLAUDE_BOOTSTRAP_DNS = "https://223.5.5.5/dns-query";
 var CLAUDE_DOMAINS = [
   "claude.ai", "claude.com", "anthropic.com", "anthropic.ai",
-  "claudeusercontent.com", "claudemcpcontent.com", "claudemcpclient.com"
+  "claudeusercontent.com", "claudemcpcontent.com", "claudemcpclient.com",
+  "claude.app", "claude.dev", "clau.de"
+];
+// Claude 进程访问这些地址时直连，本地 MCP 等服务才能使用。不影响其他程序。
+var CLAUDE_LAN = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"];
+// Desktop、内置 Claude Code 和终端安装的 Claude Code。
+// 原生安装的程序以版本号命名，只能按路径识别。npm 版以 node 运行，由域名规则覆盖。
+var CLAUDE_PROCESSES = [
+  "PROCESS-NAME,Claude",
+  "PROCESS-NAME,Claude Helper",
+  "PROCESS-NAME,Claude Helper (Renderer)",
+  "PROCESS-NAME,Claude Helper (GPU)",
+  "PROCESS-NAME,Claude Helper (Plugin)",
+  "PROCESS-PATH-REGEX,^/Applications/Claude[.]app/.*",
+  "PROCESS-PATH-REGEX,^/Users/[^/]+/Applications/Claude[.]app/.*",
+  "PROCESS-PATH-REGEX,^/Users/[^/]+/Library/Application Support/Claude/claude-code[^/]*/.*/claude$",
+  "PROCESS-PATH-REGEX,^/Users/[^/]+/[.]local/share/claude/versions/.*",
+  "PROCESS-PATH-REGEX,^/Users/[^/]+/[.]local/bin/claude$",
+  "PROCESS-PATH-REGEX,^/(opt/homebrew|usr/local)/bin/claude$",
+  "PROCESS-PATH-REGEX,^/(opt/homebrew|usr/local)/Caskroom/claude-code.*/claude$"
 ];
 
 function claudeEligibleNodes(proxies, groups) {
@@ -18,14 +40,16 @@ function claudeEligibleNodes(proxies, groups) {
     var matches = proxies.filter(function (node) { return node.name === name; });
     if (matches.length !== 1) return false;
     var node = matches[0];
-    return String(node.type).toLowerCase() === "vless" && !node["dialer-proxy"];
+    return CLAUDE_NODE_TYPES.indexOf(String(node.type).toLowerCase()) >= 0 && !node["dialer-proxy"];
   });
 }
 
 function claudeRules() {
-  // Guard 校验前七条的类型、后缀和出口。首条通用规则只能排在本段之后。
-  var rules = CLAUDE_DOMAINS.map(function (domain) {
-    return "DOMAIN-SUFFIX," + domain + "," + CLAUDE_GROUP;
+  // 这些规则约束从系统代理和 TUN 进入的流量，只在规则模式下有效。
+  // 专用入口直接绑定策略组，不经过规则表。
+  var rules = [];
+  CLAUDE_DOMAINS.forEach(function (domain) {
+    rules.push("DOMAIN-SUFFIX," + domain + "," + CLAUDE_GROUP);
   });
 
   // 策略组禁用 UDP。Mihomo 在节点不支持 UDP 时可继续向下匹配。
@@ -34,17 +58,15 @@ function claudeRules() {
     rules.push("AND,((NETWORK,udp),(DOMAIN-SUFFIX," + domain + ")),REJECT");
   });
 
-  var targets = [
-    "PROCESS-NAME,Claude",
-    "PROCESS-NAME,Claude Helper",
-    "PROCESS-NAME,Claude Helper (Renderer)",
-    "PROCESS-NAME,Claude Helper (GPU)",
-    "PROCESS-NAME,Claude Helper (Plugin)",
-    "PROCESS-PATH-REGEX,^/Applications/Claude[.]app/.*",
-    "PROCESS-PATH-REGEX,^/Users/[^/]+/Applications/Claude[.]app/.*",
-    "PROCESS-PATH-REGEX,^/Users/[^/]+/Library/Application Support/Claude/claude-code(-fixed)?/.*/claude[.]app/Contents/MacOS/claude$"
-  ];
-  targets.forEach(function (target) {
+  // 局域网例外只对 Claude 进程生效，须排在下面的进程规则之前。
+  function any(items) {
+    return "(OR,(" + items.map(function (item) { return "(" + item + ")"; }).join(",") + "))";
+  }
+  rules.push("AND,(" + any(CLAUDE_PROCESSES) + "," + any(CLAUDE_LAN.map(function (range) {
+    return "IP-CIDR," + range + ",no-resolve";
+  })) + "),DIRECT");
+
+  CLAUDE_PROCESSES.forEach(function (target) {
     rules.push("AND,((NETWORK,udp),(" + target + ")),REJECT");
     rules.push(target + "," + CLAUDE_GROUP);
   });
@@ -77,18 +99,23 @@ function applyClaudeProtection(config) {
     name: CLAUDE_GROUP,
     type: "select",
     "disable-udp": true,
-    proxies: nodes.concat(["REJECT"])
+    // 订阅刷新时若原选择丢失，手选组退回首项，必须等用户重新选择。
+    proxies: ["REJECT"].concat(nodes)
   };
   config["proxy-groups"] = [selector].concat(groups.filter(function (group) {
     return group.name !== CLAUDE_GROUP;
   }));
+  // proxy 让该入口跳过规则表。切到直连、全局模式或规则丢失时，仍走专用组。
   config.listeners = otherListeners.concat([{
     name: CLAUDE_LISTENER, type: "mixed", listen: "127.0.0.1",
-    port: CLAUDE_PORT, proxy: CLAUDE_GROUP, udp: false
+    port: CLAUDE_PORT, udp: false, proxy: CLAUDE_GROUP
   }]);
 
   var first = claudeRules();
-  config.rules = first.concat(rules.filter(function (rule) { return first.indexOf(rule) < 0; }));
+  config.rules = first.concat(rules.filter(function (rule) {
+    // 同时清理旧版模板留在最终配置里的入口规则。
+    return first.indexOf(rule) < 0 && String(rule).indexOf("IN-NAME," + CLAUDE_LISTENER) < 0;
+  }));
   config.mode = "rule";
   config["find-process-mode"] = "always";
 
@@ -99,6 +126,11 @@ function applyClaudeProtection(config) {
     policy["+." + domain] = [resolver];
   });
   dns.enable = true;
+  dns["enhanced-mode"] = "fake-ip";
+  // 节点自身的域名要在代理可用之前解析，不能依赖专用组。已有设置保持不变。
+  ["nameserver", "proxy-server-nameserver"].forEach(function (key) {
+    if (!Array.isArray(dns[key]) || !dns[key].length) dns[key] = [CLAUDE_BOOTSTRAP_DNS];
+  });
   dns["nameserver-policy"] = policy;
   config.dns = dns;
   return config;
