@@ -45,12 +45,17 @@ private let nodeValueOptions: Set<String> = [
     "--tls-keylog", "--use-largepages", "--v8-pool-size", "--watch-path", "--watch-kill-signal",
     "--allow-fs-read", "--allow-fs-write", "--disable-proto", "--max-old-space-size"
 ]
+/// Not `-c, --config <PATH>?`: its value is optional, so Bun only accepts it
+/// after `=` and runs the next argument.
 private let bunValueOptions: Set<String> = [
-    "-r", "--preload", "--require", "--import", "--cwd", "--config", "--env-file", "--conditions", "--port",
+    "-r", "--preload", "--require", "--import", "--cwd", "--env-file", "--conditions", "--port",
     "-d", "--define", "--drop", "-l", "--loader", "--main-fields", "--extension-order", "--tsconfig-override",
     "--title", "--install", "--shell", "--max-http-header-size", "--dns-result-order", "--unhandled-rejections",
     "--user-agent", "--jsx-factory", "--jsx-fragment", "--jsx-import-source", "--jsx-runtime", "-F", "--filter",
-    "--elide-lines", "--fetch-preconnect"
+    "--elide-lines", "--fetch-preconnect", "-u", "--origin", "--feature", "--console-depth", "--stack-trace-limit",
+    "--disable-warning", "--redirect-warnings", "--breakpoint-resolve", "--watch-kill-signal",
+    "--cpu-prof-dir", "--cpu-prof-name", "--cpu-prof-interval", "--heap-prof-dir", "--heap-prof-name",
+    "--heap-prof-interval", "--trace-event-categories", "--trace-event-file-pattern", "--cron-title", "--cron-period"
 ]
 /// Modes in which a following path is data, not a program that runs.
 private let nonScriptModes: Set<String> = [
