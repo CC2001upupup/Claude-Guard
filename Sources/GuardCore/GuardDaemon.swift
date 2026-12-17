@@ -21,6 +21,7 @@ final class GuardDaemon {
     var latestConnections: ClaudeConnections?
     var latestBrowsers = Set<String>()
     var browsersSeenAt = -Double.infinity
+    var lastUnsafeBrowsers = Set<String>()
     var lastBrowserNoticeAt = -Double.infinity
     var trafficReading = false
     var lastTrafficPollAt = 0.0
@@ -43,6 +44,9 @@ final class GuardDaemon {
     var protectionVerified = false
     var timer: Timer?
     var hangup: DispatchSourceSignal?
+    private var watchedCore: CoreIdentity?
+    private var coreExit: DispatchSourceProcess?
+    private var refreshListener = true
     var configSignature: String?
     var store: SCDynamicStore?
     var observers: [NSObjectProtocol] = []
@@ -133,6 +137,22 @@ final class GuardDaemon {
         notify("\(decision.explanation)。\(names)正在访问 Claude 网站，Guard 不会关闭浏览器，请自行关闭相关页面。")
     }
 
+    /// A browser's existing connection may still be direct after a rule reload.
+    /// Keep this independent of the Desktop/CLI action planner.
+    func observeBrowsers(_ sample: ConnectionSample, now: Double) {
+        guard settings.targets.browsers.enabled else { return }
+        latestBrowsers = sample.browsers
+        browsersSeenAt = now
+        let unsafe = sample.unsafeBrowsers
+        let changed = unsafe != lastUnsafeBrowsers
+        lastUnsafeBrowsers = unsafe
+        guard !unsafe.isEmpty, changed || now - lastBrowserNoticeAt >= settings.action.reminderSeconds else { return }
+        lastBrowserNoticeAt = now
+        log("Browser notice reason=unverified-or-unpinned-chain browsers=\(unsafe.count)")
+        let names = unsafe.sorted().joined(separator: "、")
+        notify("\(names) 的 Claude 连接未能确认走专用组。请关闭相关页面并核查分流，Guard 不会关闭浏览器。")
+    }
+
     // MARK: Configuration reload
 
     private static func signature(_ path: String) -> String? {
@@ -158,12 +178,26 @@ final class GuardDaemon {
             return false
         }
         let sourceChanged = updated.policy != settings.policy || updated.socketPath != settings.socketPath
+        if settings.action.mode != updated.action.mode {
+            planner = ActionPlanner()
+            lastTerminationNotice = nil
+        }
+        if updated.action.mode == .alertOnly || !updated.targets.cli.enabled { terminator.cancelPending() }
         settings = updated
         claudePatterns = claudePathPatterns(updated.targets)
         logger.update(limits: updated.log)
-        if sourceChanged { localCore = LocalCoreCheck(thresholds: updated.thresholds) }
-        else { localCore.update(thresholds: updated.thresholds) }
-        if !updated.targets.browsers.enabled { latestBrowsers = [] }
+        if sourceChanged {
+            watchCore(nil)
+            localCore = LocalCoreCheck(thresholds: updated.thresholds)
+        } else { localCore.update(thresholds: updated.thresholds) }
+        refreshListener = true
+        localDecision = nil
+        currentPinVerified = false
+        latestConnections = nil
+        traffic = ClaudeTrafficTracker()
+        latestBrowsers = []
+        lastUnsafeBrowsers = []
+        lastTrafficPollAt = 0
         protectionVerified = false
         applicationGeneration += 1
         invalidateConnectivity()
@@ -192,23 +226,18 @@ final class GuardDaemon {
     }
 
     func pollTraffic() {
-        let interval: Double
-        if settings.connectivity.enabled { interval = 0.75 }
-        else if settings.targets.browsers.enabled { interval = 5 }
-        else { return }
-        guard !trafficReading, uptimeSeconds() - lastTrafficPollAt >= interval else { return }
+        guard settings.connectivity.enabled || settings.targets.browsers.enabled,
+              !trafficReading, uptimeSeconds() - lastTrafficPollAt >= 0.75 else { return }
         trafficReading = true
         lastTrafficPollAt = uptimeSeconds()
-        let settings = self.settings, patterns = claudePatterns
+        let settings = self.settings, patterns = claudePatterns, generation = applicationGeneration
         trafficWorker.async { [self] in
             let sample = readConnections(settings: settings, claudePatterns: patterns)
             DispatchQueue.main.async { [self] in
                 trafficReading = false
+                guard generation == applicationGeneration else { return }
                 // A failed read keeps the last browsers: they matter most then.
-                if let sample, self.settings.targets.browsers.enabled {
-                    latestBrowsers = sample.browsers
-                    browsersSeenAt = uptimeSeconds()
-                }
+                if let sample { observeBrowsers(sample, now: uptimeSeconds()) }
                 guard self.settings.connectivity.enabled else { return }
                 let oldNodes = traffic.nodes
                 traffic.observe(sample?.claude, now: uptimeSeconds())
@@ -234,12 +263,13 @@ final class GuardDaemon {
 
     func accept(_ sample: Snapshot, pinChecked: Bool, verified: VerifiedTUN?, evidence: TUNEvidence) {
         let now = uptimeSeconds()
+        if sample.coreAvailable { watchCore(sample.coreIdentity) }
         let prior = localCore.recheck
         let base = localCore.decision(for: sample, policy: settings.policy, now: now,
                                       verified: verified, evidence: evidence)
         let safe = base == .healthy || base == .offline
         currentPinVerified = base == .healthy && settings.policy == .tun && sample.pinnedSelection != nil
-        protectionVerified = safe && (settings.pinnedProxy == nil || (pinChecked && sample.pinnedSelection != nil))
+        protectionVerified = safe && pinChecked && sample.pinVerified
         directHazard = sample.directHazard
         if sample.usedIndividualLookups != usingIndividualLookups {
             usingIndividualLookups = sample.usedIndividualLookups
@@ -249,7 +279,7 @@ final class GuardDaemon {
             lastWarning = sample.warning
             if let warning = sample.warning {
                 log("Warning \(warning)")
-                notify("当前节点不支持 UDP，Claude 的 QUIC 流量可能绕过专用组。请使用模板中的 QUIC 拦截规则。")
+                notify("专用组无法承载 UDP，后续规则未能拦截流量。请恢复模板中的 UDP 拒绝规则。")
             }
         }
         if base == .offline && localDecision != .offline {
@@ -272,7 +302,7 @@ final class GuardDaemon {
         localDecision = base
         currentProxy = sample.proxy
         currentMode = sample.proxyMode
-        guard base == .healthy && settings.connectivity.enabled else {
+        guard base == .healthy && protectionVerified && settings.connectivity.enabled else {
             applyDecision(base)
             return
         }
@@ -332,10 +362,14 @@ final class GuardDaemon {
         let targets = RunningTargets.scan(settings.targets)
         // No polling of the pinned path while nothing needs it.
         let checkPin = !targets.isEmpty || (!latestBrowsers.isEmpty && uptimeSeconds() - browsersSeenAt <= 60)
-        let processes = ClaudeProcessProfile.make(targets: settings.targets, running: targets.executablePaths)
+        // Browser-only conflicts must never terminate unrelated Desktop/CLI work.
+        let processes = ClaudeProcessProfile.make(targets: settings.targets, running: targets.executablePaths, includeBrowsers: false)
         let generation = applicationGeneration
         let baseline = localCore.baseline
+        let force = refreshListener || !targets.pids.isSubset(of: knownTargetPIDs)
+        refreshListener = false
         worker.async { [self] in
+            if force { inspector.listeners.invalidate() }
             var s = inspector.checkedSnapshot(settings: settings, clashRunning: running, processes: processes, checkPin: checkPin)
             // A stalled controller must not mask a missing dedicated listener.
             if checkPin, s.clashRunning, let pin = settings.pinnedProxy,
@@ -368,6 +402,28 @@ final class GuardDaemon {
         }
     }
 
+    // The kernel may restrict process events for a service-mode core. The
+    // timer remains active regardless. Recheck a replacement before acting.
+    private func watchCore(_ peer: CoreIdentity?) {
+        guard watchedCore != peer else { return }
+        coreExit?.cancel()
+        coreExit = nil
+        watchedCore = peer
+        guard let peer else { return }
+        let source = DispatchSource.makeProcessSource(identifier: peer.pid, eventMask: [.exit, .exec], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self, self.watchedCore == peer, peer.isSameProcess() == false else { return }
+            self.watchCore(nil)
+            self.applicationGeneration += 1
+            self.invalidateConnectivity()
+            self.protectionVerified = false
+            self.refreshListener = true
+            self.check()
+        }
+        coreExit = source
+        source.resume()
+    }
+
     // MARK: Lifecycle
 
     func start() {
@@ -388,6 +444,7 @@ final class GuardDaemon {
                 }
                 if app?.bundleIdentifier == claudeID {
                     // A reopened app must not be killed using a cached outage.
+                    self.refreshListener = true
                     self.applicationGeneration += 1
                     self.localCore = LocalCoreCheck(thresholds: self.settings.thresholds)
                     self.lastVerificationDetail = nil
@@ -397,6 +454,7 @@ final class GuardDaemon {
             })
         }
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshListener = true
             self?.invalidateConnectivity()
             self?.check()
         })
@@ -408,7 +466,7 @@ final class GuardDaemon {
         }, &context)
         if let store {
             let keys = ["State:/Network/Global/Proxies", "State:/Network/Global/IPv4", "State:/Network/Global/IPv6"] as CFArray
-            let patterns = ["State:/Network/Service/.*/Proxies"] as CFArray
+            let patterns = ["State:/Network/Service/.*/Proxies", "State:/Network/Interface/.*/(Link|IPv4|IPv6)"] as CFArray
             if SCDynamicStoreSetNotificationKeys(store, keys, patterns),
                let source = SCDynamicStoreCreateRunLoopSource(nil, store, 0) {
                 CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
@@ -421,8 +479,8 @@ final class GuardDaemon {
         self.hangup = hangup
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.terminator.escalate(now: uptimeSeconds())
             self.reloadIfChanged()
+            self.terminator.escalate(now: uptimeSeconds())
             self.check()
         }
         log("Started version=\(guardVersion) policy=\(settings.policy.rawValue) mode=\(settings.action.mode.rawValue) dryRun=\(dryRun) connectivity=\(settings.connectivity.enabled) desktop=\(settings.targets.desktop.enabled) cli=\(settings.targets.cli.enabled) browsers=\(settings.targets.browsers.enabled)")

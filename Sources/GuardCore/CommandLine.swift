@@ -5,7 +5,7 @@ let guardVersion = "2.0.0"
 
 public enum GuardCLI {
     static let usage = """
-    用法：claude-proxy-guard [--config 路径] [选项]
+    用法：claude-proxy-guard --config 路径 [选项]
       --status                 输出一次即时检查结果（JSON），不采取任何动作
       --dry-run                持续监测并写到标准输出，只记录将要执行的动作
       --validate-config        只校验配置文件
@@ -36,11 +36,12 @@ public enum GuardCLI {
         if options.contains("--help") { print(usage); exit(0) }
         if options.contains("--version") { print("Claude-Guard \(guardVersion)"); exit(0) }
         if options.contains("--self-test") { exit(SelfTest.run() ? 0 : 1) }
-        var settings = Settings()
-        do { if let configPath { settings = try Settings.load(path: configPath) } } catch { fail("配置无效：\(error)") }
+        guard let configPath else { fail("请用 --config 指定 settings.json") }
+        let settings: Settings
+        do { settings = try Settings.load(path: configPath) } catch { fail("配置无效：\(error)") }
         if options.contains("--validate-config") { print("配置有效"); exit(0) }
         if options.contains("--print-merged-settings") {
-            guard let configPath, let data = FileManager.default.contents(atPath: configPath),
+            guard let data = FileManager.default.contents(atPath: configPath),
                   let merged = try? mergedSettings(data) else { fail("无法合并配置") }
             print(String(decoding: merged, as: UTF8.self))
             exit(0)
@@ -50,7 +51,7 @@ public enum GuardCLI {
             exit(0)
         }
         let dryRun = options.contains("--dry-run")
-        let logPath = dryRun ? nil : configPath.map(logFilePath)
+        let logPath = dryRun ? nil : logFilePath(configPath)
         GuardDaemon(settings: settings, configPath: configPath, dryRun: dryRun,
                     logger: GuardLogger(path: logPath, limits: settings.log)).start()
     }
@@ -92,13 +93,19 @@ func statusReport(settings: Settings, configPath: String?) -> String {
     let monitor = ApplicationProcessMonitor(expectedPaths: applicationExecutablePaths(bundleID: clashID))
     let targets = RunningTargets.scan(settings.targets)
     let patterns = claudePathPatterns(settings.targets)
-    let processes = ClaudeProcessProfile.make(targets: settings.targets, running: targets.executablePaths)
-    let s = Inspector().checkedSnapshot(settings: settings, clashRunning: monitor.isRunning(), processes: processes, checkPin: true)
+    let first = readConnections(settings: settings, claudePatterns: patterns)
+    let paths = targets.executablePaths + Array(first?.browserPaths ?? [])
+    let processes = ClaudeProcessProfile.make(targets: settings.targets, running: paths)
+    var s = Inspector().checkedSnapshot(settings: settings, clashRunning: monitor.isRunning(), processes: processes, checkPin: true)
+    if first?.unsafeBrowsers.isEmpty == false && s.pinnedIssue == nil && s.pinnedSelection != nil {
+        s.pinnedIssue = .pinRules
+        s.verificationDetail = "browser:unverified-or-unpinned-chain"
+    }
     let base = decide(s, policy: settings.policy)
     var traffic = ClaudeTrafficTracker()
-    let first = readConnections(settings: settings, claudePatterns: patterns)
     traffic.observe(first?.claude, now: uptimeSeconds())
-    let probe = base == .healthy && settings.connectivity.enabled ? probeConnectivity(endpoint: s.proxy, options: settings.connectivity) : nil
+    let canProbe = base == .healthy && s.offlineReason == nil && s.pinVerified && settings.connectivity.enabled
+    let probe = canProbe ? probeConnectivity(endpoint: s.proxy, options: settings.connectivity) : nil
     let assessment = probe?.reachable == false ? confirmClaudeNodes(settings: settings, connections: first?.claude, mode: s.proxyMode) : nil
     if settings.connectivity.enabled {
         traffic.observe(readConnections(settings: settings, claudePatterns: patterns)?.claude, now: uptimeSeconds())
@@ -122,6 +129,7 @@ func statusReport(settings: Settings, configPath: String?) -> String {
         "claudeRunning": !NSRunningApplication.runningApplications(withBundleIdentifier: claudeID).isEmpty,
         "claudeCLIProcesses": targets.cli.map { Int($0.pid) },
         "browsersUsingClaude": first?.browsers.sorted() ?? [],
+        "browsersOutsidePin": first?.unsafeBrowsers.sorted() ?? [],
         "targets": ["desktop": settings.targets.desktop.enabled, "cli": settings.targets.cli.enabled,
                     "browsers": settings.targets.browsers.enabled],
         "protectedDomains": settings.protectedDomains,
@@ -140,10 +148,11 @@ func statusReport(settings: Settings, configPath: String?) -> String {
         report["individualProxyLookups"] = s.usedIndividualLookups
         report["recheckMinimumSeconds"] = settings.thresholds.recheckSeconds
         report["recheckMinimumPolls"] = settings.thresholds.recheckPolls
+        report["listenerCheck"] = s.listenerCheck.rawValue
         report["pinnedPort"] = pin.port
         report["pinnedGroup"] = pin.group
         report["pinnedSelection"] = s.pinnedSelection ?? "not-verified"
-        report["pinnedCheck"] = s.pinnedIssue?.rawValue ?? (s.pinnedSelection == nil ? "not-verified" : "ok")
+        report["pinnedCheck"] = s.pinnedCheck
     }
     if let probe {
         report["proxyReachable"] = connected

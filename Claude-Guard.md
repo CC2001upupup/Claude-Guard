@@ -4,14 +4,14 @@
 
 macOS 上的 Claude 代理守护程序，适用于 Clash Verge Rev / Mihomo。当前版本为 **2.0.0**。
 
-它分两层工作：
+Clash 和 Guard 各自承担一部分工作。
 
-1. **Clash 模板**决定流量怎么走：Claude 的进程和域名只能进入专用策略组，节点不可用时断网，而不是直连。
-2. **Guard** 持续核对这条路径是否仍然有效。失效时先通知并倒计时，仍未恢复就退出 Claude。
+1. **Clash 模板**在规则模式下将 Claude 的公网流量送到专用组。手选组以 `REJECT` 为首项，丢失已选节点后等待手动选择。
+2. **Guard** 持续核对入口、节点和规则。新配置默认只提醒。启用 `enforce` 后，已确认的直连风险立即触发退出，普通故障先倒计时。
 
 ## 保护范围
 
-| 对象 | 保护失效时 |
+| 对象 | 强制模式下的处理 |
 | --- | --- |
 | Claude Desktop | 强制退出 |
 | Claude Code（终端版，以及桌面版内置的 Claude Code） | 先发 `SIGTERM`，3 秒后仍在运行则 `SIGKILL` |
@@ -19,8 +19,8 @@ macOS 上的 Claude 代理守护程序，适用于 Clash Verge Rev / Mihomo。�
 
 ### 做不到的事
 
-- **检查之间有空窗。** Guard 每秒检查一次，专用端口的归属默认每 10 秒复核一次，倒计时期间 Claude 也仍在运行。这段时间里，流量可能已经离开专用路径。
-- **Guard 不是防火墙。** 它不拦截数据包，没有使用 pf。真正阻止直连的是 Clash 模板和 TUN；TUN 关闭或 Clash 退出后，Claude 在被退出前可能短暂直连。
+- **检查之间有空窗。** Guard 每秒轮询，专用端口的归属默认每秒复核。内核进程事件可用时，Guard 会在内核退出后触发复查，也会响应网络接口变化。检查、重试和倒计时都需要时间。这段时间里，流量可能已经离开专用路径。
+- **Guard 无法在系统层拦截数据包。** 专用入口依赖规则模式。切换到直连或全局模式、关闭 TUN、退出 Clash 或移除规则，均可能使流量在 Guard 响应前绕过专用组。仅提醒模式下进程会持续运行。
 - 浏览器只能提醒。Mihomo 没有提供某条连接的进程路径时，Guard 认不出它来自哪个浏览器，也就不会提醒。
 - 被中断的请求不保证能自动续跑。
 
@@ -54,13 +54,16 @@ cp -n settings.example.json settings.json
 ./查看状态.command
 ```
 
-第一次使用建议把 `action.mode` 设为 `alert-only`，观察几天没有误报后再改回 `enforce`。
+新装默认 `action.mode=alert-only`。确认监测结果后，如需自动退出，请修改安装目录的 `settings.json`，将 `action.mode` 设为 `enforce`。切换模式会清空原倒计时，切回仅提醒会取消尚未发送的 `SIGKILL`。
 
 程序安装在 `~/Library/Application Support/ClaudeProxyGuard/`，启动项为 `~/Library/LaunchAgents/local.claude-proxy-guard.plist`。为兼容旧版本，这两个名称没有改变。
 
 ## 升级
 
+先保存工作并关闭 Claude，备份现有设置。将本机节点和端口填入新版 Clash 脚本，替换旧模板并手动选好节点，再进行预检。旧版直接设置 `listeners[].proxy` 的入口无法通过新版校验。
+
 ```sh
+./安装.command --upgrade --check
 ./安装.command --upgrade
 ```
 
@@ -69,13 +72,13 @@ cp -n settings.example.json settings.json
 - `--upgrade --check`：只检查能否升级，不做更改。
 - `--upgrade --reset-settings`：改用仓库目录中的 `settings.json`。
 
-从 1.2.0 升级时，旧的 `settings.json` 可以直接使用，但请先更新 Clash 脚本：2.0.0 默认多保护三个域名，旧规则通不过检查。
+默认升级读取 `~/Library/Application Support/ClaudeProxyGuard/settings.json`。1.2.0 的 `nodeType` 会保留，缺省动作模式补为 `alert-only`，已有显式模式保持不变。预检会打印配置来源、生效模式和 CLI 开关。若预检显示 `enforce` 且你希望先观察，请先在上述已安装文件中调整模式再预检。
 
 ## 失效时怎么处理
 
-| 情况 | 处理 |
+| 情况 | 强制模式下的处理 |
 | --- | --- |
-| Clash 退出、内核停止、直连或全局模式、TUN 关闭、专用组或规则指向 `DIRECT` | 立即退出并通知 |
+| Clash 退出、内核停止、直连或全局模式、TUN 关闭、入口或规则指向 `DIRECT`、UDP 跳过禁用组后落入直连 | 立即退出并通知 |
 | 专用端口丢失、策略组成员不符、规则指向其他代理 | 通知并倒计时 10 秒，期间持续复查，恢复则取消 |
 | 控制接口超时，或规则无法判断 | 先复核至少 30 秒且 3 轮，仍失败再倒计时 |
 | 节点离线，或专用组选中 `REJECT` | 不退出。流量仍锁定在专用组，等待恢复 |
@@ -90,13 +93,17 @@ cp -n settings.example.json settings.json
 
 ### 规则如何核对
 
-Guard 读取 Mihomo 当前生效的规则，按先后顺序模拟匹配。每个受保护域名及其子域名，都必须先命中专用组。其他无关规则排在前面不会触发退出。
+Guard 先核对专用端口的监听进程和前三条入口规则，再对本机临时回环端口发一次 HTTP CONNECT，不携带业务数据。正确配置会在内核内命中 `REJECT-DROP`。Guard 用 `/connections` 核对源端口、目标端口、入口名和实际规则。入口强制直连会触发风险，缺少运行证据会进入复核。`listenerCheck=verified` 表示该项通过。详见 [Mihomo 路由实现](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/tunnel/tunnel.go#L299-L307)。
+
+Guard 按顺序检查 HTTPS、UDP 和进程规则，区分精确域名、更具体的后缀与其余子域名。只覆盖主域和 `api.` 无法通过。无法排除的关键词、通配符和正则会进入复核。专用组或节点不支持 UDP 时，Guard 跳过该出口继续检查，确认后续规则拒绝流量。明确直连优先于端口丢失等普通故障。
+
+即时检查会模拟常见浏览器及已观察到的进程路径。守护程序还会核对实际连接的出口链。`browsersOutsidePin` 列出无法确认走专用组的浏览器。浏览器连接异常只提醒，不能据此退出其他 Claude 工作。
 
 `RULE-SET`、`GEOSITE`、公网 `IP-CIDR` 等规则的内容无法从接口得知。如果它们排在 Claude 规则前面，并且目标既不是专用组也不是 `REJECT`，Guard 会视为无法核验。把 Claude 规则放到最前面即可，模板已经这样做。
 
 ## 配置参考
 
-修改已安装的 `settings.json` 后，Guard 会在约 1 秒内自动重新加载，也可以向进程发送 `SIGHUP`。新文件无效时继续使用原配置，并发送通知。除 `pinnedProxy` 外都可省略。
+修改已安装的 `settings.json` 后，Guard 会在约 1 秒内自动重新加载，也可以向进程发送 `SIGHUP`。新文件无效时继续使用原配置，并发送通知。`pinnedProxy` 为必填项。缺少、写错字段名或设为 `null` 都会被拒绝。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -107,9 +114,9 @@ Guard 读取 Mihomo 当前生效的规则，按先后顺序模拟匹配。每个
 | `pinnedProxy.group` | 必填 | 专用策略组名称 |
 | `pinnedProxy.allowedNodes` | 必填 | 允许的节点名称 |
 | `pinnedProxy.allowedNodeTypes` | `["Vless"]` | 还可用 `Trojan`、`Hysteria2`、`Vmess`、`Shadowsocks`、`Tuic` 等 |
-| `pinnedProxy.allowedGroupTypes` | `["Selector"]` | 还可用 `URLTest`、`Fallback`。手动组必须包含 `REJECT` |
+| `pinnedProxy.allowedGroupTypes` | `["Selector"]` | 还可用 `URLTest`、`Fallback`。手动组首项必须是 `REJECT` |
 | `pinnedProxy.allowDialerProxy` | `false` | 是否允许节点使用上游 `dialer-proxy` |
-| `action.mode` | `enforce` | `enforce` 或 `alert-only` |
+| `action.mode` | `alert-only` | `enforce` 或 `alert-only` |
 | `action.countdownSeconds` | `10` | 非紧急失效的倒计时，0–120 |
 | `action.notifications` | `true` | 是否发送系统通知 |
 | `action.reminderSeconds` | `60` | 仅提醒模式和浏览器提醒的重复间隔 |
@@ -117,12 +124,12 @@ Guard 读取 Mihomo 当前生效的规则，按先后顺序模拟匹配。每个
 | `targets.desktop.enabled` | `true` | 保护 Claude Desktop |
 | `targets.cli.enabled` | `true` | 保护 Claude Code |
 | `targets.cli.pathPatterns` | 内置 | 可执行文件路径，`*` 可跨目录；每项必须包含 `claude` |
-| `targets.cli.nodeScriptMarkers` | 内置 | 识别 npm 版 Claude Code 的脚本路径片段 |
+| `targets.cli.nodeScriptMarkers` | 内置 | 匹配 Node 或 Bun 入口脚本的路径后缀，忽略预加载参数和内联代码 |
 | `targets.browsers.enabled` | `true` | 浏览器提醒 |
 | `targets.browsers.pathPatterns` | 内置 | 视为浏览器的程序路径 |
 | `thresholds.recheckSeconds` / `recheckPolls` | `30` / `3` | 无法核验时的复核时长和次数 |
 | `thresholds.coreGraceSeconds` | `45` | 控制接口无响应时的最长等待 |
-| `thresholds.listenerRecheckSeconds` | `10` | 专用端口归属的复核间隔，1–60 |
+| `thresholds.listenerRecheckSeconds` | `1` | 专用端口归属的复核间隔，1–60 |
 | `log.maxBytes` / `log.keepFiles` | `5242880` / `3` | 单个日志大小和保留的旧日志数量 |
 | `connectivity.enabled` | `true`（示例为 `false`） | 是否主动访问公网，探测节点连通性 |
 
@@ -148,6 +155,10 @@ Guard 读取 Mihomo 当前生效的规则，按先后顺序模拟匹配。每个
 swift build -c release
 swift test
 node --test Claude-Clash/test/rules.test.cjs
+zsh Tests/Integration/preflight.zsh
+python3 Tests/Integration/mihomo.py
 ```
+
+最后一项需要 Python 3 和本机 Mihomo。可将内核可执行文件路径作为参数传入。测试使用独立临时目录、回环节点和控制套接字，关闭测试内核的 TUN、DNS，在判断层模拟 TUN 有效。
 
 Swift 测试只需 Command Line Tools，Clash 脚本测试需要 Node.js 18 或更新版本。`.build/release/claude-proxy-guard --config settings.json --dry-run` 会持续监测，但只输出将要执行的动作。

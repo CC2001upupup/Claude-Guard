@@ -127,13 +127,17 @@ import Testing
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("settings.json")
-        try Data("{\"action\":{\"countdownSeconds\":20}}".utf8).write(to: path)
+        var valid = Settings()
+        valid.pinnedProxy = PinnedProxy(port: 17897, group: "G", allowedNodes: ["N"])
+        valid.action.countdownSeconds = 20
+        try JSONEncoder().encode(valid).write(to: path)
         var notices: [String] = []
         let delivered = DispatchSemaphore(value: 0)
         let daemon = GuardDaemon(settings: try Settings.load(path: path.path), configPath: path.path, dryRun: false,
                                  logger: GuardLogger(path: directory.appendingPathComponent("guard.log").path),
                                  notifier: Notifier { notices.append($0); delivered.signal() })
-        try Data("{\"action\":{\"countdownSeconds\":-1}}".utf8).write(to: path)
+        valid.action.countdownSeconds = -1
+        try JSONEncoder().encode(valid).write(to: path)
         #expect(!daemon.reload())
         #expect(daemon.settings.action.countdownSeconds == 20)
         #expect(delivered.wait(timeout: .now() + 5) == .success && notices.count == 1)

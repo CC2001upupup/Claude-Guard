@@ -15,5 +15,6 @@ jobs:
       - run: swift build -c release
       - run: swift test
       - run: node --test Claude-Clash/test/rules.test.cjs
+      - run: zsh Tests/Integration/preflight.zsh
       - name: Check shell scripts
         run: for file in lib/common.zsh *.command; do zsh -n "$file"; done

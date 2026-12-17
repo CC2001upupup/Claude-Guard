@@ -11,7 +11,7 @@ enum SelfTest {
         }
         let pin = PinnedProxy(port: 17897, group: "Pinned", allowedNodes: ["main"])
         func proxies(now: String) -> [String: [String: Any]] {
-            ["Pinned": ["type": "Selector", "all": ["main", "REJECT"], "now": now],
+            ["Pinned": ["type": "Selector", "all": ["REJECT", "main"], "now": now],
              "main": ["type": "Vless"], "REJECT": ["type": "Reject"], "DIRECT": ["type": "Direct"]]
         }
         check("专用组选择", verifiedSelection(pin, proxies: proxies(now: "main")) == "main" &&
@@ -27,6 +27,10 @@ enum SelfTest {
         if case .unverifiable = verdict(opaque + good) { opaqueRejected = true }
         check("分流规则模拟", verdict(unrelated + good) == .pinned && opaqueRejected && verdict([]) != .pinned)
 
+        let unsafeUDP = RuleMatcher(good + [["type": "Match", "payload": "", "proxy": "DIRECT"]])
+        check("UDP 直连回退", unsafeUDP.verdict(domains: domains, group: "Pinned", processes: none, skipGroupUDP: true) != .pinned)
+        check("配置缺少专用代理时拒绝启动", (try? Settings.parse(Data("{}".utf8))) == nil)
+
         let on = Snapshot(clashRunning: true, coreAvailable: true, directMode: false, systemProxy: false, tun: true)
         var off = on, direct = on, closed = on
         off.tun = false
@@ -36,7 +40,7 @@ enum SelfTest {
             decide(direct, policy: .tun) == .direct && decide(closed, policy: .tun) == .clashClosed)
 
         var planner = ActionPlanner()
-        let action = ActionSettings()
+        let action = ActionSettings(mode: .enforce)
         func step(_ decision: Decision, _ now: Double) -> ActionPlanner.Step {
             planner.next(decision: decision, immediate: decision.isImmediate, verified: !decision.shouldTerminate,
                          hasTargets: true, settings: action, now: now)

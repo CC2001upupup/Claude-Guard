@@ -115,11 +115,11 @@ Desktop 内置组件按宿主管理。卸载独立 CLI 时只用匹配其安装�
 报告原因并等我指定。没有可信节点时，保持 Claude 关闭，不能把只剩 REJECT 的状态报告成可用。
 订阅刷新后不得自动采纳陌生节点。
 6. 创建手选组 CLAUDE_PROXY_OR_BLOCK，成员只有经确认且仍存在的节点与 REJECT，
-组上设置 disable-udp: true。允许的节点全部消失时只保留 REJECT。
-不要在主节点失效时自动切换到其他出口。显式保留用户选择的 REJECT。确认选定节点确实属于白名单。
+组上设置 disable-udp: true。首项必须为 REJECT，后面列出已确认的候选节点。允许的节点全部消失时只保留 REJECT。
+首次加载、已选节点被移除或保存的选择失效时停在 REJECT，等用户手动选择。不要在主节点失效时自动切换到其他出口。显式保留用户选择的 REJECT。确认选定节点确实属于白名单。
 7. 普通系统代理使用本机实际的 mixed-port。
 Claude 专用入口优先用空闲的 127.0.0.1:17897，类型 mixed，
-名称 claude-pinned-local，proxy 直接绑定 CLAUDE_PROXY_OR_BLOCK，
+名称 claude-pinned-local，省略 proxy 和 rule 覆盖项，按下方前三条规则绑定专用组，
 udp 为 false。检查是否被其他进程占用。若换端口，
 Clash、Claude Code 和 Guard 三处必须同步。不要对局域网开放专用入口。
 
@@ -133,10 +133,13 @@ Clash、Claude Code 和 Guard 三处必须同步。不要对局域网开放专�
 核对系统 DNS 与 Mihomo 的 DNS 接管以及必要的域名识别，
 检查路由排除、代理例外、PAC、浏览器安全 DNS、WebRTC、QUIC 和 IPv6 是否存在绕行路径。
 涉及全机 IPv6、UDP、STUN 或防火墙策略的变更需先说明影响，优先把限制限定到 Claude。
-10. 最终运行规则应以下列十条开头。Guard 2.0.0 按真实顺序模拟匹配，
-要求每个域名及其子域名先命中专用组。无关域名规则排在前面不影响验收，
-但 RULE-SET、GEOSITE、公网 IP 等内容不明的规则排在前面，且目标不是专用组或 REJECT 时，会被判为无法核验。
+10. 最终规则必须以以下三条入口规则开头，随后是十条域名规则。
+Guard 用发往本机临时回环端口的 CONNECT 核对入口，预期在内核命中 REJECT-DROP。
+每个受保护域名及其子域名都要优先命中专用组。前置不透明规则可能使核验失败。
 
+AND,((IN-NAME,claude-pinned-local),(IP-CIDR,127.0.0.1/32,no-resolve)),REJECT-DROP
+IN-NAME,claude-pinned-local,CLAUDE_PROXY_OR_BLOCK
+IN-NAME,claude-pinned-local,REJECT
 DOMAIN-SUFFIX,claude.ai,CLAUDE_PROXY_OR_BLOCK
 DOMAIN-SUFFIX,claude.com,CLAUDE_PROXY_OR_BLOCK
 DOMAIN-SUFFIX,anthropic.com,CLAUDE_PROXY_OR_BLOCK
@@ -186,12 +189,14 @@ ALL_PROXY 与小写版本可供支持 SOCKS 的子进程使用。NO_PROXY 仅保
 policy=tun、socketPath=auto、connectivity.enabled=false，
 pinnedProxy 的 port、group、allowedNodes 和 allowedNodeTypes 与实际配置逐项对应，
 VLESS 节点写 ["Vless"]。首次使用先把 action.mode 设为 alert-only，只通知不退出，
-观察无误报后由我决定是否改回 enforce。先核对旧版本和安装目录。
-已有 Guard（含 1.2.0）时用 ./安装.command --upgrade --check 预检，通过后去掉 --check 升级，原设置和日志会保留。
+观察无误报后由我决定是否启用 enforce。先核对旧版本和安装目录。
+已有 Guard（含 1.2.0）时，先同步新版 Clash 脚本。升级默认读取 ~/Library/Application Support/ClaudeProxyGuard/settings.json。
+缺少 action.mode 时补为 alert-only，已有明确模式会保留。核对已安装配置和预检显示的模式及 CLI 开关。
+执行 ./安装.command --upgrade --check 预检，通过后去掉 --check 升级，原设置和日志会保留。
 禁止盲目卸载、覆盖或同时启动两份正式服务。
 17. 新装前运行 ./安装.command --check，核实 TUN、分流规则、监听进程和真实选中节点，
-确认 protected 且 pinnedCheck=ok 后，运行 ./安装.command 完成安装。
-用 ./查看状态.command 检查 protected、pinnedCheck=ok、pinnedSelection、pinnedPort 与 tun。
+确认 protected、pinnedCheck=ok、listenerCheck=verified 且无告警后，运行 ./安装.command 完成安装。
+用 ./查看状态.command 检查 protected、pinnedCheck=ok、listenerCheck=verified、pinnedSelection、pinnedPort、actionMode 与 tun。
 节点离线或选中 REJECT 且策略有效时，protected-offline 表示保留进程等待。
 核验不完整时保留 Guard 的复查与退出逻辑。不能因校园网波动就禁用安全检查，
 也不能把 Offline 字样当作禁止直连的证明。
@@ -203,7 +208,7 @@ VLESS 节点写 ["Vless"]。首次使用先把 action.mode 设为 alert-only，�
 并对生成的临时配置用匹配版本的 Mihomo -t 检查。实际运行状态只通过本地只读接口核对。
 真实订阅、凭据、用户路径及日志不进入公开文件。
 19. 验证十条域名规则、UDP 后续拒绝、进程路径、局域网例外、十项 DNS、端口归属、普通终端和 Code 子进程分离。
-测试订阅重载两次不重复、指定节点缺失只剩 REJECT、未知节点和直连不能混入。
+测试订阅重载两次不重复、主节点消失时不自动切到备用、候选全部消失只剩 REJECT、未知节点和直连不能混入。
 用模拟代理验证 curl 和 Python 在拒绝 HTTPS 隧道和端口关闭时请求失败，直连测试端收到零次请求。
 20. 用替身连续计算，模拟离线超过 30 秒后恢复，确认进程号与计算结果连续。
 模拟控制接口短暂失效、允许节点恢复、组内混入 DIRECT、专用端口消失、TUN 关闭和规则错误，

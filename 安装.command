@@ -29,7 +29,7 @@ if (( reset_settings && !upgrade )); then
 fi
 
 print -r -- "$(/bin/cat "$package_directory/VERSION")"
-print -r -- '保护失效时，Guard 会关闭 Claude Desktop 和 Claude Code。安装或升级前请保存工作。'
+print -r -- '请先保存工作。强制模式会在保护失效时退出已启用的 Claude 进程。'
 [[ "$(/usr/bin/uname -s)" == Darwin ]] || { print -u2 '仅适用于 macOS。'; exit 1; }
 system_version=$(/usr/bin/sw_vers -productVersion)
 machine_arch=$(/usr/bin/uname -m)
@@ -135,6 +135,15 @@ guard_build "$package_directory" "$new_binary"
 # 保留已有设置，只补充新版本增加的选项。
 "$new_binary" --config "$settings_source" --print-merged-settings > "$temporary_directory/merged.json"
 guard_prepare_settings "$temporary_directory/merged.json" "$temporary_directory/settings.json"
+print -r -- "本次配置来源为 $settings_source"
+action_mode=$(/usr/bin/plutil -extract action.mode raw -o - "$temporary_directory/settings.json")
+cli_enabled=$(/usr/bin/plutil -extract targets.cli.enabled raw -o - "$temporary_directory/settings.json")
+print -r -- "生效模式为 $action_mode，Claude Code 监测为 $cli_enabled。"
+if [[ "$action_mode" == alert-only ]]; then
+    print -r -- '仅提醒模式不会退出 Claude。确认设置后可在安装目录的 settings.json 中启用 enforce。'
+else
+    print -r -- '强制模式下，已确认的直连风险会立即触发退出，普通故障按配置倒计时。'
+fi
 guard_require_protected "$new_binary" "$temporary_directory/settings.json" "$temporary_directory/status.json"
 guard_write_agent "$temporary_directory/agent.plist" "$GUARD_DIRECTORY"
 
@@ -179,6 +188,4 @@ place "$package_directory/VERSION" VERSION 600
 guard_wait_running 90 || { print -u2 '后台服务未能运行。'; exit 1; }
 change_completed=1
 print -r -- '安装成功：后台监测已启用，重新登录 Mac 后会自动运行。'
-print -r -- '退出 Clash、关闭 TUN 或切换到直连模式时，Claude Desktop 和 Claude Code 会立即退出。'
-print -r -- '其他保护失效情况会先发送系统通知并倒计时，期间恢复则自动取消。'
 print -r -- '要取消联动，请运行同目录的 卸载.command。'

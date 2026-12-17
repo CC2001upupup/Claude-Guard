@@ -138,7 +138,7 @@ struct Thresholds: Codable, Equatable {
     var recheckSeconds = 30.0
     var recheckPolls = 3
     var coreGraceSeconds = 45.0
-    var listenerRecheckSeconds = 10.0
+    var listenerRecheckSeconds = 1.0
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -160,13 +160,13 @@ struct Thresholds: Codable, Equatable {
 enum ActionMode: String, Codable { case enforce, alertOnly = "alert-only" }
 
 struct ActionSettings: Codable {
-    var mode: ActionMode = .enforce
+    var mode: ActionMode = .alertOnly
     var countdownSeconds = 10.0
     var notifications = true
     var reminderSeconds = 60.0
     var cliKillGraceSeconds = 3.0
 
-    init() {}
+    init(mode: ActionMode = .alertOnly) { self.mode = mode }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         mode = try c.decodeIfPresent(ActionMode.self, forKey: .mode) ?? mode
@@ -203,7 +203,7 @@ struct TargetSettings: Codable {
             "/usr/local/Caskroom/claude-code*/claude",
             "~/Library/Application Support/Claude/claude-code*/claude"
         ]
-        /// A `node` process is Claude Code only if a script argument contains one of these.
+        /// A `node` process is Claude Code only if its entry script ends in one of these paths.
         var nodeScriptMarkers = ["@anthropic-ai/claude-code/cli.js"]
         init() {}
         init(from decoder: Decoder) throws {
@@ -302,7 +302,8 @@ struct Settings: Codable {
                         "protectedDomains 中的域名无效：\(domain)")
         }
         try require(connectivity.isValid, "connectivity 设置无效")
-        try pinnedProxy?.validate()
+        guard let pinnedProxy else { throw ConfigurationError("缺少有效的 pinnedProxy，无法核验专用入口和策略组") }
+        try pinnedProxy.validate()
         try thresholds.validate()
         try action.validate()
         try targets.validate()

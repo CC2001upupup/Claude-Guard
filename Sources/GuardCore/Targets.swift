@@ -20,25 +20,52 @@ func findClaudeCLI(_ settings: TargetSettings.CLI, table: ProcessTable = Process
     let patterns = settings.pathPatterns.map(expandHome)
     return table.list().filter { pid in
         guard pid > 1, pid != getpid(), let path = table.path(pid) else { return false }
-        let matched: Bool
-        if patterns.contains(where: { globMatches($0, path) }) {
-            matched = true
-        } else if !settings.nodeScriptMarkers.isEmpty, ["node", "bun"].contains((path as NSString).lastPathComponent) {
-            matched = isClaudeScript(table.arguments(pid) ?? [], markers: settings.nodeScriptMarkers)
-        } else {
-            matched = false
+        let runtime = (path as NSString).lastPathComponent
+        if ["node", "bun"].contains(runtime) {
+            guard !settings.nodeScriptMarkers.isEmpty, table.owner(pid) == user else { return false }
+            return isClaudeScript(table.arguments(pid) ?? [], markers: settings.nodeScriptMarkers, runtime: runtime)
         }
-        return matched && table.owner(pid) == user
+        return patterns.contains { globMatches($0, path) } && table.owner(pid) == user
     }
 }
 
-/// Only the script path counts. A later argument that merely mentions the
-/// package (an editor or a grep run through node) must not match.
-func isClaudeScript(_ arguments: [String], markers: [String]) -> Bool {
-    guard let script = arguments.dropFirst().first(where: { !$0.hasPrefix("-") }) else { return false }
-    // npm's `claude` command is a link, which argv keeps unresolved.
+/// Parse only the interpreter options before the entry point. An unknown
+/// option may consume the next argument, so never guess that it is a script.
+func isClaudeScript(_ arguments: [String], markers: [String], runtime: String = "node") -> Bool {
+    let values: Set<String> = ["-r", "--require", "--import", "--loader", "--experimental-loader",
+        "-C", "--conditions", "--env-file", "--env-file-if-exists", "--icu-data-dir", "--openssl-config",
+        "--redirect-warnings", "--diagnostic-dir", "--title", "--max-old-space-size"]
+    let switches: Set<String> = ["--no-warnings", "--trace-warnings", "--trace-deprecation", "--no-deprecation",
+        "--enable-source-maps", "--preserve-symlinks", "--preserve-symlinks-main", "--experimental-modules",
+        "--inspect", "--inspect-brk", "--watch", "--expose-gc", "--no-addons", "--use-openssl-ca",
+        "--use-system-ca", "--use-bundled-ca"]
+    var args = arguments.dropFirst()
+    var bunRun = false
+    while let option = args.first {
+        if option == "--" { args = args.dropFirst(); break }
+        if runtime == "bun", option == "run", !bunRun { bunRun = true; args = args.dropFirst(); continue }
+        guard option.hasPrefix("-") else { break }
+        args = args.dropFirst()
+        if values.contains(option) || (runtime == "bun" && ["--preload", "--cwd", "--config"].contains(option)) {
+            guard !args.isEmpty else { return false }
+            args = args.dropFirst()
+        } else if switches.contains(option) || (runtime == "bun" && option == "--bun") {
+            continue
+        } else if let equal = option.firstIndex(of: "="),
+                  values.contains(String(option[..<equal])) || switches.contains(String(option[..<equal])) {
+            continue
+        } else {
+            // Includes stdin, eval/print and test modes, including combined short flags.
+            return false
+        }
+    }
+    guard let script = args.first, !script.isEmpty else { return false }
     let resolved = script.hasPrefix("/") ? URL(fileURLWithPath: script).resolvingSymlinksInPath().path : script
-    return markers.contains { script.contains($0) || resolved.contains($0) }
+    return markers.contains { marker in
+        [script, resolved].contains { path in
+            path == marker || path.hasSuffix(marker.hasPrefix("/") ? marker : "/" + marker)
+        }
+    }
 }
 
 /// SIGTERM first, then SIGKILL for whatever is still the same process.
@@ -75,6 +102,8 @@ final class CLITerminator {
         }
     }
 
+    func cancelPending() { pending.removeAll() }
+
     var isIdle: Bool { pending.isEmpty }
 }
 
@@ -91,7 +120,12 @@ struct RunningTargets {
     static func scan(_ settings: TargetSettings) -> RunningTargets {
         RunningTargets(
             desktop: settings.desktop.enabled ? NSRunningApplication.runningApplications(withBundleIdentifier: claudeID) : [],
-            cli: findClaudeCLI(settings.cli).compactMap { CoreIdentity(pid: $0) }.map(CLIProcess.init))
+            cli: findClaudeCLI(settings.cli).compactMap { pid in
+                // Confirm the target after capturing its identity, before signalling a possibly reused PID.
+                guard let identity = CoreIdentity(pid: pid), identity.startSeconds != nil,
+                      findClaudeCLI(settings.cli, table: ProcessTable(list: { [pid] })) == [pid] else { return nil }
+                return CLIProcess(identity: identity)
+            })
     }
 
     var summary: String {

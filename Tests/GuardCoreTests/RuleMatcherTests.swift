@@ -7,8 +7,10 @@ import Testing
         #expect(verdict(domainRules) == .pinned)
         let unrelated = [rule("DomainSuffix", "example.com", "DIRECT"), rule("Domain", "cn.bing.com", "PROXY"),
                          rule("DomainKeyword", "stun", "REJECT"), rule("ProcessName", "WeChat", "DIRECT"),
-                         rule("DstPort", "22/3478", "DIRECT"), rule("DomainRegex", "^ads[0-9]+\\.", "DIRECT")]
+                         rule("DstPort", "22/3478", "DIRECT")]
         #expect(verdict(unrelated + domainRules) == .pinned)
+        // ads1.claude.ai is a possible match.
+        #expect(verdict([rule("DomainRegex", "^ads[0-9]+\\.", "DIRECT")] + domainRules).isUnverifiable)
         #expect(verdict(unrelated + domainRules + [rule("RuleSet", "x", "DIRECT"), rule("Match", "", "DIRECT")]) == .pinned)
     }
 
@@ -88,7 +90,7 @@ import Testing
         let rules = try #require(try fixture("template-rules")["rules"] as? [[String: Any]])
         #expect(verdict(rules) == .pinned)
         let matcher = RuleMatcher(rules)
-        #expect(!matcher.quicEscapes(domains: defaultProtectedDomains, group: group))
+        #expect(matcher.verdict(domains: defaultProtectedDomains, group: group, processes: allProcesses, skipGroupUDP: true) == .pinned)
         #expect(matcher.rules.first { $0.type == "OR" }?.condition ==
             .or([.network(udp: true), .and([.domain("a.example"), .port("80/8000-9000")])]))
         #expect(matcher.rules.first { $0.type == "NOT" }?.condition == .not(.suffix("claude.ai")))
@@ -112,9 +114,9 @@ import Testing
 
     @Test func quicFallthrough() {
         let catchAll = [rule("Match", "", "DIRECT")]
-        #expect(RuleMatcher(domainRules + catchAll).quicEscapes(domains: defaultProtectedDomains, group: group))
+        #expect(RuleMatcher(domainRules + catchAll).verdict(domains: defaultProtectedDomains, group: group, processes: allProcesses, skipGroupUDP: true).isMisrouted)
         let blocked = [rule("AND", "((Network,udp) && (DstPort,443))", "REJECT")]
-        #expect(!RuleMatcher(domainRules + blocked + catchAll).quicEscapes(domains: defaultProtectedDomains, group: group))
+        #expect(RuleMatcher(domainRules + blocked + catchAll).verdict(domains: defaultProtectedDomains, group: group, processes: allProcesses, skipGroupUDP: true) != .pinned)
     }
 
     @Test func verdictCacheFollowsRuleChanges() {

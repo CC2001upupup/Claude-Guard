@@ -28,9 +28,9 @@
   "CLAUDE_PROXY_OR_BLOCK": {
    "alive": true,
    "all": [
+    "REJECT",
     "n1",
-    "n2",
-    "REJECT"
+    "n2"
    ],
    "dialer-proxy": "",
    "emptyFallback": "COMPATIBLE",

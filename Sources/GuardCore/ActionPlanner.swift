@@ -13,6 +13,7 @@ struct ActionPlanner {
         case recovered
     }
 
+    private var mode: ActionMode?
     private var hazardSince: Double?
     private var announced = false
     private var lastAlertAt: Double?
@@ -23,6 +24,10 @@ struct ActionPlanner {
     /// - Parameter verified: the pinned path was fully checked in this poll.
     mutating func next(decision: Decision, immediate: Bool, verified: Bool, hasTargets: Bool,
                        settings: ActionSettings, now: Double) -> Step {
+        if mode != settings.mode {
+            self = ActionPlanner()
+            mode = settings.mode
+        }
         if !decision.shouldTerminate {
             // Still rechecking is not a recovery; a running countdown goes on.
             if decision.isRechecking {
@@ -37,7 +42,6 @@ struct ActionPlanner {
             return wasAnnounced ? .recovered : .none
         }
         if settings.mode == .alertOnly {
-            hazardSince = hazardSince ?? now
             guard hasTargets, lastAlertAt.map({ now - $0 >= settings.reminderSeconds }) ?? true else { return .none }
             lastAlertAt = now
             announced = true

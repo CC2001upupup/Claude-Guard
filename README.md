@@ -20,10 +20,10 @@
 1. 下载本仓库（`VERSION` 应为 `Claude-Guard 2.0.0`，v1.2.0 发布包是旧版），在目标电脑上用 Codex 打开项目目录。进入对应提示词页面，复制整段代码块。新电脑可跳过清理。
 2. 确认要保留的订阅和旧环境清理范围。清理提示词先识别现有客户端，按应用和服务的实际归属列出候选项，兼顾学校 VPN、SSH 和其他现用服务。确认前保留会话和凭据。
 3. 根据本机订阅确定节点全名。普通终端跟随本机混合端口，Claude Code 示例使用专用入口 `127.0.0.1:17897`。Clash 和 Guard 使用同一组节点名称及端口。
-4. 先检查最终生效的分流规则，再在仓库根目录运行 `./安装.command --check`。预检通过后再安装 Guard，已装旧版时使用 `--upgrade`。安装器在本机编译 Swift 源码，需要 Xcode Command Line Tools。
+4. 先更新配套的 Clash 脚本，手动选择可信节点，在仓库根目录运行 `./安装.command --check`。已安装时改用 `./安装.command --upgrade --check`，核对配置来源和动作模式。预检通过后再去掉 `--check` 安装或升级。安装器在本机编译 Swift 源码，需要 Xcode Command Line Tools。
 
 ## 使用范围
 
-Clash 负责按规则转发或拒绝连接，Claude Code 沙箱约束其覆盖的本地命令，Guard 负责监测，并在保护失效时关闭 Claude Desktop 和 Claude Code，对浏览器只发通知。持续无法核验专用策略时仍可能触发退出。独立的 Chrome、MATLAB、远端 SSH 主机和部分 MCP 工具有各自的网络路径。Guard 的检查存在时间差，不能提供系统级的零泄漏保证。
+Clash 负责按规则转发或拒绝连接，Claude Code 沙箱约束其覆盖的本地命令，Guard 默认仅提醒。启用 `enforce` 后，保护失效或持续无法核验时会退出 Claude Desktop 和 Claude Code。浏览器始终只提醒。独立的 Chrome、MATLAB、远端 SSH 主机和部分 MCP 工具有各自的网络路径。Guard 的检查存在时间差，不能提供系统级的零泄漏保证。
 
 个人节点名、订阅、真实配置和备份应只保存在本机。仓库提供的脚本默认节点名单为空，首次配置前专用组只能选择 `REJECT`。

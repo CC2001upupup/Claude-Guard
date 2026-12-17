@@ -5,11 +5,11 @@ import Testing
 @Suite struct PinnedProxyTests {
     var pin = PinnedProxy(port: 17897, group: "Pinned", allowedNodes: ["main", "spare"])
     var proxies: [String: [String: Any]] = [
-        "Pinned": ["type": "Selector", "all": ["main", "spare", "REJECT"], "now": "main"],
+        "Pinned": ["type": "Selector", "all": ["REJECT", "main", "spare"], "now": "main"],
         "main": ["type": "Vless"], "spare": ["type": "Vless"], "REJECT": ["type": "Reject"], "DIRECT": ["type": "Direct"]
     ]
 
-    @Test(arguments: ["main", "spare", "REJECT"]) mutating func allowedSelections(name: String) {
+    @Test(arguments: ["REJECT", "main", "spare"]) mutating func allowedSelections(name: String) {
         proxies["Pinned"]?["now"] = name
         #expect(verifiedSelection(pin, proxies: proxies) == name)
     }

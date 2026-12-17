@@ -4,8 +4,10 @@ import Foundation
 struct ClaudeProcessProfile: Equatable {
     /// Representative executable paths; each is simulated as its own flow.
     var paths: [String]
+    /// During enforcement, browser-only routes are handled by connection notices.
+    var noticeOnlyNames = Set<String>()
 
-    static func make(targets: TargetSettings, running: [String] = []) -> ClaudeProcessProfile {
+    static func make(targets: TargetSettings, running: [String] = [], includeBrowsers: Bool = true) -> ClaudeProcessProfile {
         var paths = Set(running)
         if targets.desktop.enabled {
             let app = "/Applications/Claude.app/Contents/"
@@ -21,7 +23,26 @@ struct ClaudeProcessProfile: Equatable {
             }
             if !targets.cli.nodeScriptMarkers.isEmpty { paths.insert("/opt/homebrew/bin/node") }
         }
-        return ClaudeProcessProfile(paths: paths.sorted())
+        var noticeOnlyNames = Set<String>()
+        if targets.browsers.enabled {
+            let apps = ["Safari", "Google Chrome", "Chromium", "Microsoft Edge", "Firefox", "Arc",
+                        "Brave Browser", "Vivaldi", "Opera", "Dia", "Zen"]
+            var candidates = ["/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"]
+            for app in apps {
+                let base = "/Applications/\(app).app/Contents/"
+                candidates.append(base + "MacOS/\(app)")
+                for suffix in ["", " (Renderer)", " (GPU)", " (Plugin)"] {
+                    let helper = "\(app) Helper\(suffix)"
+                    candidates.append(base + "Frameworks/\(helper).app/Contents/MacOS/\(helper)")
+                }
+            }
+            for path in candidates where targets.browsers.pathPatterns.contains(where: { globMatches($0, path) }) {
+                if includeBrowsers { paths.insert(path) }
+                else { noticeOnlyNames.insert((path as NSString).lastPathComponent.lowercased()) }
+            }
+        }
+        noticeOnlyNames.subtract(paths.map { ($0 as NSString).lastPathComponent.lowercased() })
+        return ClaudeProcessProfile(paths: paths.sorted(), noticeOnlyNames: noticeOnlyNames)
     }
 }
 
@@ -42,6 +63,8 @@ struct RuleMatcher {
         let udp: Bool
         /// nil models a connection for which Mihomo found no process.
         let process: String?
+        var remainingSubdomains = false
+        var port: Int? = 443
     }
 
     indirect enum Condition: Equatable {
@@ -89,6 +112,10 @@ struct RuleMatcher {
         case "processpathwildcard": return .processPathWildcard(lower)
         case "processnameregex": return .processNameRegex(payload)
         case "processpathregex": return .processPathRegex(payload)
+        case "inname":
+            // The dedicated inbound is checked separately against the ordered
+            // listener rules and live connection metadata.
+            return payload == pinnedInboundName ? .never : .opaque
         case "network":
             return ["tcp", "udp"].contains(lower) ? .network(udp: lower == "udp") : .opaque
         case "dstport": return .port(payload)
@@ -170,11 +197,13 @@ struct RuleMatcher {
         let path = flow.process?.lowercased()
         let name = path.map { ($0 as NSString).lastPathComponent }
         switch condition {
-        case .domain(let value): return known(flow.host == value)
+        case .domain(let value): return known(!flow.remainingSubdomains && flow.host == value)
         case .suffix(let value): return known(flow.host == value || flow.host.hasSuffix("." + value))
-        case .keyword(let value): return known(flow.host.contains(value))
-        case .wildcard(let value): return known(globMatches(value, flow.host))
-        case .regex(let value): return expression(value, flow.host)
+        case .keyword(let value):
+            if flow.host.contains(value) { return .yes }
+            return flow.remainingSubdomains ? .maybe : .no
+        case .wildcard(let value): return flow.remainingSubdomains ? .maybe : known(globMatches(value, flow.host))
+        case .regex(let value): return flow.remainingSubdomains ? .maybe : expression(value, flow.host)
         // Without a process Mihomo compares against an empty string.
         case .processName(let value): return known((name ?? "") == value)
         case .processPath(let value): return known((path ?? "") == value)
@@ -183,7 +212,9 @@ struct RuleMatcher {
         case .processNameRegex(let value): return expression(value, name ?? "")
         case .processPathRegex(let value): return expression(value, path ?? "")
         case .network(let udp): return known(udp == flow.udp)
-        case .port(let value): return portListContains(value, 443)
+        case .port(let value):
+            guard let port = flow.port, let ranges = portRanges(value) else { return .maybe }
+            return known(ranges.contains { $0.contains(port) })
         case .and(let items):
             let results = items.map { evaluate($0, flow) }
             return results.contains(.no) ? .no : (results.contains(.maybe) ? .maybe : .yes)
@@ -202,27 +233,29 @@ struct RuleMatcher {
         }
     }
 
-    /// Claude's services are HTTPS, so every simulated flow uses port 443.
-    private static func portListContains(_ list: String, _ port: Int) -> Match {
+    private static func portRanges(_ list: String) -> [ClosedRange<Int>]? {
+        var ranges: [ClosedRange<Int>] = []
         for part in list.split(whereSeparator: { $0 == "/" || $0 == "," }) {
-            let bounds = part.split(separator: "-").map { Int($0.trimmingCharacters(in: .whitespaces)) }
-            guard (1...2).contains(bounds.count), let low = bounds[0], let high = bounds[bounds.count - 1] else { return .maybe }
-            if low <= port && port <= high { return .yes }
+            let bounds = part.split(separator: "-", omittingEmptySubsequences: false).map { Int($0.trimmingCharacters(in: .whitespaces)) }
+            guard (1...2).contains(bounds.count), let low = bounds[0], let high = bounds[bounds.count - 1],
+                  low >= 0, low <= high, high <= 65535 else { return nil }
+            ranges.append(low...high)
         }
-        return .no
+        return ranges.isEmpty ? nil : ranges
     }
 
-    func verdict(for flow: Flow, group: String) -> RuleVerdict {
+    func verdict(for flow: Flow, group: String, skipGroupUDP: Bool = false) -> RuleVerdict {
         for rule in rules {
             let match = Self.evaluate(rule.condition, flow)
             if match == .no { continue }
             if rule.target == group {
+                if flow.udp && skipGroupUDP { continue }
                 // A possible match here is harmless: either way the flow must
                 // still reach the group through a later, certain match.
                 if match == .yes { return .pinned }
                 continue
             }
-            let place = "rule#\(rule.index):\(rule.type) host=\(flow.host) \(flow.udp ? "udp" : "tcp")"
+            let place = "rule#\(rule.index):\(rule.type) host=\(flow.remainingSubdomains ? "*." : "")\(flow.host) \(flow.udp ? "udp" : "tcp")"
             if Self.blockedTargets.contains(rule.target) {
                 // A block never leaks. Blocking QUIC is the recommended setup and
                 // opaque ad-block lists may stay in front of the Claude rules.
@@ -231,52 +264,77 @@ struct RuleMatcher {
             }
             return match == .yes ? .misrouted(target: rule.target, detail: place) : .unverifiable(detail: place)
         }
-        return .misrouted(target: nil, detail: "no-match host=\(flow.host)")
+        return .misrouted(target: nil, detail: "no-match host=\(flow.remainingSubdomains ? "*." : "")\(flow.host) \(flow.udp ? "udp" : "tcp")")
     }
 
-    /// Every protected domain, a sample subdomain, and any subdomain that the
-    /// rules themselves single out must end in the pinned group.
-    func verdict(domains: [String], group: String, processes: ClaudeProcessProfile) -> RuleVerdict {
+    /// Split the domain space at every literal boundary. For the rest of each
+    /// suffix, an earlier regex, wildcard or keyword cannot prove full coverage.
+    func verdict(domains: [String], group: String, processes: ClaudeProcessProfile,
+                 skipGroupUDP: Bool = false, directTargets: Set<String> = ["DIRECT"]) -> RuleVerdict {
+        var suffixes = Set(domains)
         var hosts = Set(domains + domains.map { "api." + $0 })
-        func collect(_ condition: Condition) {
+        var keywords = Set<String>()
+        var udpPorts: Set<Int> = [1, 443]
+        func collect(_ condition: Condition, examples: Bool) {
             switch condition {
             case .domain(let value), .suffix(let value):
-                if isProtectedHost(value, domains: domains) { hosts.insert(value) }
-            case .and(let items), .or(let items): items.forEach(collect)
-            case .not(let item): collect(item)
+                if isProtectedHost(value, domains: domains) {
+                    hosts.insert(value)
+                    if case .suffix = condition { suffixes.insert(value) }
+                }
+            case .port(let value):
+                // Match results only change at range boundaries. Bound the
+                // number of simulations for large unrelated subscription lists.
+                if skipGroupUDP && udpPorts.count <= 32, let ranges = Self.portRanges(value) {
+                    for range in ranges where udpPorts.count <= 32 {
+                        udpPorts.insert(max(1, range.lowerBound))
+                        if range.upperBound < 65535 { udpPorts.insert(range.upperBound + 1) }
+                    }
+                }
+            case .keyword(let value):
+                // Concrete examples distinguish confirmed routes from possible matches.
+                // Safety does not depend on finding an example.
+                if examples, keywords.count < 32, value.range(of: "^[a-z0-9][a-z0-9-]{0,62}$", options: .regularExpression) != nil {
+                    keywords.insert(value)
+                }
+            case .and(let items), .or(let items): items.forEach { collect($0, examples: examples) }
+            case .not(let item): collect(item, examples: examples)
             default: break
             }
         }
-        rules.forEach { collect($0.condition) }
+        for rule in rules { collect(rule.condition, examples: !Self.blockedTargets.contains(rule.target)) }
+        for keyword in keywords {
+            for domain in domains { hosts.insert(keyword + "." + domain) }
+        }
+        let paths = [nil] + processes.paths.map(Optional.some)
         var uncertain: RuleVerdict?
-        for host in hosts.sorted() {
-            for udp in [false, true] {
-                for process in [nil] + processes.paths.map(Optional.some) {
-                    let result = verdict(for: Flow(host: host, udp: udp, process: process), group: group)
+        var wrong: RuleVerdict?
+        let classes = hosts.sorted().map { ($0, false) } + suffixes.sorted().map { ($0, true) }
+        var transports: [(Bool, Int?)] = [(false, 443), (true, 443)]
+        if skipGroupUDP {
+            if udpPorts.count > 32 { transports.append((true, nil)) }
+            else { transports += udpPorts.sorted().filter { $0 != 443 }.map { (true, $0) } }
+        }
+        for (host, remaining) in classes {
+            for (udp, port) in transports {
+                for process in paths {
+                    let flow = Flow(host: host, udp: udp, process: process, remainingSubdomains: remaining, port: port)
+                    let result = verdict(for: flow, group: group, skipGroupUDP: skipGroupUDP)
                     switch result {
                     case .pinned: continue
-                    case .misrouted: return result
+                    case .misrouted(let target, let detail):
+                        guard port != nil else {
+                            uncertain = uncertain ?? .unverifiable(detail: detail)
+                            continue
+                        }
+                        if target.map(directTargets.contains) ?? true { return result }
+                        wrong = wrong ?? result
                     case .unverifiable: uncertain = uncertain ?? result
                     }
                 }
             }
         }
-        return uncertain ?? .pinned
-    }
-
-    /// Mihomo skips a matched rule when its outbound cannot carry UDP and goes on
-    /// to the next one. True if QUIC to a protected host would then be allowed out.
-    func quicEscapes(domains: [String], group: String) -> Bool {
-        let remaining = rules.filter { $0.target != group }
-        return domains.contains { host in
-            let flow = Flow(host: host, udp: true, process: nil)
-            for rule in remaining {
-                let match = Self.evaluate(rule.condition, flow)
-                if match == .no || (match == .maybe && Self.blockedTargets.contains(rule.target)) { continue }
-                return !Self.blockedTargets.contains(rule.target)
-            }
-            return true
-        }
+        return wrong ?? uncertain ?? .pinned
     }
 
     /// The certain TCP target for a host, or nil if an opaque rule may precede it.
@@ -300,14 +358,21 @@ final class RuleVerdictCache {
     private var domains: [String] = []
     private var group = ""
     private var processes = ClaudeProcessProfile(paths: [])
+    private var skipGroupUDP = false
+    private var directTargets = Set<String>()
     private var cached: RuleVerdict?
 
-    func verdict(_ raw: [[String: Any]], domains: [String], group: String, processes: ClaudeProcessProfile) -> RuleVerdict {
+    func verdict(_ raw: [[String: Any]], domains: [String], group: String, processes: ClaudeProcessProfile,
+                 skipGroupUDP: Bool = false, directTargets: Set<String> = ["DIRECT"]) -> RuleVerdict {
         let matcher = RuleMatcher(raw)
-        if let cached, matcher.rules == rules, domains == self.domains, group == self.group, processes == self.processes {
+        if let cached, matcher.rules == rules, domains == self.domains, group == self.group, processes == self.processes,
+           skipGroupUDP == self.skipGroupUDP, directTargets == self.directTargets {
             return cached
         }
-        let result = matcher.verdict(domains: domains, group: group, processes: processes)
+        let result = matcher.verdict(domains: domains, group: group, processes: processes,
+                                     skipGroupUDP: skipGroupUDP, directTargets: directTargets)
+        self.skipGroupUDP = skipGroupUDP
+        self.directTargets = directTargets
         (rules, self.domains, self.group, self.processes, cached) = (matcher.rules, domains, group, processes, result)
         return result
     }

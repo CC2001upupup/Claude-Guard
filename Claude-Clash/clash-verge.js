@@ -45,9 +45,15 @@ function claudeEligibleNodes(proxies, groups) {
 }
 
 function claudeRules() {
-  // 域名规则放在最前。它们内容明确，Guard 可以直接核对。
-  var rules = CLAUDE_DOMAINS.map(function (domain) {
-    return "DOMAIN-SUFFIX," + domain + "," + CLAUDE_GROUP;
+  // Guard 用一次无载荷的回环 CONNECT 核对入口名称和规则。不要添加 proxy 覆盖分流。
+  var inbound = "IN-NAME," + CLAUDE_LISTENER;
+  var rules = [
+    "AND,((" + inbound + "),(IP-CIDR,127.0.0.1/32,no-resolve)),REJECT-DROP",
+    inbound + "," + CLAUDE_GROUP,
+    inbound + ",REJECT"
+  ];
+  CLAUDE_DOMAINS.forEach(function (domain) {
+    rules.push("DOMAIN-SUFFIX," + domain + "," + CLAUDE_GROUP);
   });
 
   // 策略组禁用 UDP。Mihomo 在节点不支持 UDP 时可继续向下匹配。
@@ -97,14 +103,15 @@ function applyClaudeProtection(config) {
     name: CLAUDE_GROUP,
     type: "select",
     "disable-udp": true,
-    proxies: nodes.concat(["REJECT"])
+    // 订阅刷新时若原选择丢失，手选组退回首项，必须等用户重新选择。
+    proxies: ["REJECT"].concat(nodes)
   };
   config["proxy-groups"] = [selector].concat(groups.filter(function (group) {
     return group.name !== CLAUDE_GROUP;
   }));
   config.listeners = otherListeners.concat([{
     name: CLAUDE_LISTENER, type: "mixed", listen: "127.0.0.1",
-    port: CLAUDE_PORT, proxy: CLAUDE_GROUP, udp: false
+    port: CLAUDE_PORT, udp: false
   }]);
 
   var first = claudeRules();

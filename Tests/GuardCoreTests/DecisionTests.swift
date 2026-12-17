@@ -113,7 +113,7 @@ private let baseline = VerifiedTUN(device: tunnel, core: nil, routes: ["1.1.1.1"
 
 @Suite struct ActionPlannerTests {
     var planner = ActionPlanner()
-    var action = ActionSettings()
+    var action = ActionSettings(mode: .enforce)
 
     mutating func next(_ decision: Decision, _ now: Double, immediate: Bool? = nil, verified: Bool? = nil, targets: Bool = true) -> ActionPlanner.Step {
         planner.next(decision: decision, immediate: immediate ?? decision.isImmediate,

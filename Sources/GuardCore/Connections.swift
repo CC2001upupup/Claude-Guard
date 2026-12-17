@@ -25,15 +25,18 @@ struct ConnectionSample {
     var claude: ClaudeConnections?
     /// Application names of browsers connected to protected domains.
     var browsers: Set<String>
+    var browserPaths = Set<String>()
+    var unsafeBrowsers = Set<String>()
 }
 
-func parseConnections(_ rows: [[String: Any]], domains: [String], claudePatterns: [String], browserPatterns: [String]) -> ConnectionSample {
+func parseConnections(_ rows: [[String: Any]], domains: [String], claudePatterns: [String], browserPatterns: [String],
+                      pin: PinnedProxy? = nil) -> ConnectionSample {
     var entries: [ClaudeConnection]? = []
-    var browsers = Set<String>()
+    var browsers = Set<String>(), browserPaths = Set<String>(), unsafeBrowsers = Set<String>()
     for row in rows {
         guard let metadata = row["metadata"] as? [String: Any] else { continue }
-        let host = [metadata["host"], metadata["sniffHost"]].compactMap { $0 as? String }.first { !$0.isEmpty }
-        guard let host, isProtectedHost(host, domains: domains) else { continue }
+        let hosts = [metadata["host"], metadata["sniffHost"]].compactMap { $0 as? String }
+        guard hosts.contains(where: { isProtectedHost($0, domains: domains) }) else { continue }
         guard let process = metadata["processPath"] as? String, !process.isEmpty else {
             entries = nil
             continue
@@ -45,10 +48,20 @@ func parseConnections(_ rows: [[String: Any]], domains: [String], claudePatterns
             }
             entries?.append(ClaudeConnection(id: id, download: bytes.int64Value, chains: row["chains"] as? [String] ?? []))
         } else if browserPatterns.contains(where: { globMatches($0, process) }) {
-            browsers.insert(applicationName(process))
+            let name = applicationName(process)
+            browsers.insert(name)
+            browserPaths.insert(process)
+            let chain = row["chains"] as? [String] ?? []
+            if let leaf = chain.first, RuleMatcher.blockedTargets.contains(leaf) { continue }
+            guard let pin, let leaf = chain.first, pin.allowedNodes.contains(leaf), chain.contains(pin.group),
+                  !chain.contains("DIRECT"), !chain.contains("COMPATIBLE") else {
+                unsafeBrowsers.insert(name)
+                continue
+            }
         }
     }
-    return ConnectionSample(claude: entries.map(ClaudeConnections.init), browsers: browsers)
+    return ConnectionSample(claude: entries.map(ClaudeConnections.init), browsers: browsers,
+                            browserPaths: browserPaths, unsafeBrowsers: unsafeBrowsers)
 }
 
 func applicationName(_ path: String) -> String {
@@ -62,7 +75,8 @@ func readConnections(settings: Settings, claudePatterns: [String]) -> Connection
     // Mihomo encodes an empty list as null.
     let rows = json["connections"] as? [[String: Any]] ?? []
     return parseConnections(rows, domains: settings.protectedDomains, claudePatterns: claudePatterns,
-                            browserPatterns: settings.targets.browsers.enabled ? settings.targets.browsers.pathPatterns : [])
+                            browserPatterns: settings.targets.browsers.enabled ? settings.targets.browsers.pathPatterns : [],
+                            pin: settings.pinnedProxy)
 }
 struct ClaudeTrafficTracker {
     private var previous: [String: Int64] = [:]

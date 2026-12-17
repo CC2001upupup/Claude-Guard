@@ -24,6 +24,7 @@ struct Snapshot {
     var tunDevice: String? = nil
     var coreIdentity: CoreIdentity? = nil
     var pinnedIssue: Decision? = nil
+    var listenerCheck: ListenerProbe.Result = .unverified
     var pinnedSelection: String? = nil
     var verificationDetail: String? = nil
     var usedIndividualLookups = false
@@ -32,6 +33,12 @@ struct Snapshot {
     var directHazard = false
     /// Set when the pinned node cannot carry UDP and a later rule would take QUIC.
     var warning: String? = nil
+
+    var pinVerified: Bool {
+        pinnedIssue == nil && pinnedSelection != nil && listenerCheck == .verified && !directHazard && warning == nil
+    }
+
+    var pinnedCheck: String { pinnedIssue?.rawValue ?? (pinVerified ? "ok" : "not-verified") }
 }
 
 enum Decision: String {
@@ -47,6 +54,7 @@ enum Decision: String {
     case connectivityChecking = "proxy-connectivity-checking"
     case nodeUnavailable = "proxy-node-unreachable"
     case pinPort = "pinned-port-unavailable-or-wrong-owner"
+    case pinBinding = "pinned-listener-binding-invalid"
     case pinGroup = "pinned-selector-invalid"
     case pinRules = "pinned-rules-invalid"
     case pinUnverified = "pinned-proxy-unverified"
@@ -84,8 +92,9 @@ enum Decision: String {
         case .connectivityChecking: return "正在确认节点连通性"
         case .nodeUnavailable: return "代理节点持续无法连通"
         case .pinPort: return "专用代理端口不可用，或被其他程序占用"
+        case .pinBinding: return "专用入口的实际路由或入口规则不符，请核对 Clash 扩展脚本"
         case .pinGroup: return "专用策略组的成员或选择不符合要求"
-        case .pinRules: return "Claude 域名的分流规则没有指向专用策略组"
+        case .pinRules: return "Claude 流量的分流规则或实际出口不符合专用组要求"
         case .pinUnverified: return "持续无法核验专用代理"
         case .pinChecking: return "暂时无法核验专用代理，正在复核"
         }
@@ -152,6 +161,10 @@ struct LocalCoreCheck {
     mutating func decision(for sample: Snapshot, policy: Policy, now: Double,
                            verified: VerifiedTUN?, evidence: TUNEvidence) -> Decision {
         let raw = decide(sample, policy: policy)
+        if policy == .tun, !sample.coreAvailable, raw == .pinPort, evidence == .tunnelDown || evidence == .coreDown {
+            self = LocalCoreCheck(thresholds: thresholds)
+            return evidence == .tunnelDown ? .tunOff : .coreStopped
+        }
         // Changing from an incomplete pin check to a stalled /configs request
         // does not constitute a recovery or restart the recheck clock.
         if raw == .pinUnverified || (raw == .coreStopped && recheck.since != nil) {

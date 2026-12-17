@@ -40,22 +40,27 @@ test('Only pinned, unambiguous VLESS leaves may be selected', () => {
   f.proxies.push({name:'C',type:'direct'}, {name:'D',type:'vless','dialer-proxy':'normal'},
     {name:'A',type:'vless'}, {name:'normal',type:'vless'}, {name:'DIRECT',type:'vless'});
   const out = apply(f, ['A','B','B','C','D','normal','DIRECT']);
-  assert.deepEqual(out['proxy-groups'][0].proxies, ['B','REJECT']);
+  assert.deepEqual(out['proxy-groups'][0].proxies, ['REJECT','B']);
 });
 test('Guard sees every domain rule ahead of any previous policy', () => {
   const out = apply(fixture(), ['A','B']);
-  assert.deepEqual(out.rules.slice(0,domains.length),domains.map(d => 'DOMAIN-SUFFIX,'+d+','+group));
+  assert.deepEqual(out.rules.slice(0,3), [
+    'AND,((IN-NAME,claude-pinned-local),(IP-CIDR,127.0.0.1/32,no-resolve)),REJECT-DROP',
+    'IN-NAME,claude-pinned-local,'+group,
+    'IN-NAME,claude-pinned-local,REJECT'
+  ]);
+  assert.deepEqual(out.rules.slice(3,3+domains.length),domains.map(d => 'DOMAIN-SUFFIX,'+d+','+group));
   assert.equal(out['proxy-groups'][0]['disable-udp'], true);
   assert.equal(out['proxy-groups'][0].type, 'select');
-  assert.deepEqual(out['proxy-groups'][0].proxies,['A','B','REJECT']);
+  assert.deepEqual(out['proxy-groups'][0].proxies,['REJECT','A','B']);
   assert.equal(out.mode, 'rule');
   assert.equal(out['find-process-mode'], 'always');
-  assert.equal(out.listeners[1].proxy,group);
+  assert.equal(out.listeners[1].proxy,undefined);
   assert.equal(out.listeners[1].listen,'127.0.0.1');
   assert.equal(out.listeners[1].port,17897);
   assert.equal(out.listeners[1].udp,false);
   domains.forEach((domain,i) => {
-    assert.equal(out.rules[domains.length+i],'AND,((NETWORK,udp),(DOMAIN-SUFFIX,'+domain+')),REJECT');
+    assert.equal(out.rules[3+domains.length+i],'AND,((NETWORK,udp),(DOMAIN-SUFFIX,'+domain+')),REJECT');
     assert.deepEqual(out.dns['nameserver-policy']['+.'+domain], ['https://1.1.1.1/dns-query#'+group]);
   });
   assert.equal(out.rules.at(-1),'MATCH,normal');
@@ -70,6 +75,11 @@ test('Refreshing the same subscription keeps unrelated settings and no duplicate
   assert.deepEqual(out.dns['nameserver-policy']['+.example.test'],['127.0.0.1']);
   out.proxies=[];
   assert.deepEqual(apply(out,['A','B'])['proxy-groups'][0].proxies,['REJECT']);
+});
+test('A missing primary never promotes a backup to the default selection', () => {
+  const input = fixture();
+  input.proxies.shift();
+  assert.deepEqual(apply(input, ['A', 'B'])['proxy-groups'][0].proxies, ['REJECT','B']);
 });
 test('A port collision is reported before changing any rules', () => {
   const f=fixture();
@@ -98,7 +108,7 @@ test('Terminal installs of Claude Code use the pinned group and never UDP', () =
 });
 test('The LAN exception applies to Claude processes only and precedes their rules', () => {
   const rules = apply(fixture(),['A']).rules;
-  const lan = rules.filter(r => r.includes('IP-CIDR'));
+  const lan = rules.filter(r => r.includes('IP-CIDR') && r.endsWith(',DIRECT'));
   assert.equal(lan.length, 1);
   assert.ok(lan[0].startsWith('AND,((OR,((PROCESS-NAME,Claude),') && lan[0].endsWith(',DIRECT'));
   assert.ok(lan[0].includes('(IP-CIDR,192.168.0.0/16,no-resolve)'));
@@ -119,5 +129,5 @@ test('Other protocols need an explicit opt-in', () => {
   const f = fixture();
   f.proxies.push({name:'T',type:'trojan'});
   assert.deepEqual(apply(f,['T'])['proxy-groups'][0].proxies, ['REJECT']);
-  assert.deepEqual(apply(f,['T'],['vless','trojan'])['proxy-groups'][0].proxies, ['T','REJECT']);
+  assert.deepEqual(apply(f,['T'],['vless','trojan'])['proxy-groups'][0].proxies, ['REJECT','T']);
 });

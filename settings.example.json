@@ -16,7 +16,7 @@
     "allowDialerProxy": false
   },
   "action": {
-    "mode": "enforce",
+    "mode": "alert-only",
     "countdownSeconds": 10,
     "notifications": true,
     "reminderSeconds": 60,
@@ -31,7 +31,7 @@
     "recheckSeconds": 30,
     "recheckPolls": 3,
     "coreGraceSeconds": 45,
-    "listenerRecheckSeconds": 10
+    "listenerRecheckSeconds": 1
   },
   "log": {
     "maxBytes": 5242880,

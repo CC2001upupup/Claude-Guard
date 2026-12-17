@@ -40,14 +40,17 @@ guard_build() {
 
 # 用新程序对实时代理状态做一次只读检查。
 guard_require_protected() {
-    local binary="$1" settings="$2" report="$3" decision pin detail
+    local binary="$1" settings="$2" report="$3" decision pin detail binding warning
     "$binary" --config "$settings" --status > "$report" || return 1
     decision=$(/usr/bin/plutil -extract decision raw -o - "$report") || return 1
     pin=$(/usr/bin/plutil -extract pinnedCheck raw -o - "$report" 2>/dev/null) || pin=''
-    [[ "$decision" == protected && "$pin" == ok ]] && return 0
+    binding=$(/usr/bin/plutil -extract listenerCheck raw -o - "$report" 2>/dev/null) || binding=''
+    warning=$(/usr/bin/plutil -extract warning raw -o - "$report" 2>/dev/null) || warning=''
+    [[ "$decision" == protected && "$pin" == ok && "$binding" == verified && -z "$warning" ]] && return 0
     detail=$(/usr/bin/plutil -extract verificationDetail raw -o - "$report" 2>/dev/null) || detail=''
     print -u2 -r -- "当前检查未通过：$(/usr/bin/plutil -extract explanation raw -o - "$report")（$decision${pin:+，$pin}${detail:+，$detail}）"
-    print -u2 '请检查 Clash Verge 的规则模式、TUN、专用入口、策略组、节点名称和分流规则。'
+    print -u2 -r -- "专用入口核验结果为 ${binding:-未知}${warning:+，告警为 $warning}。"
+    print -u2 '请检查 Clash Verge 的规则模式、TUN、专用入口、策略组、节点名称和分流规则。请使用配套的新版 Clash 脚本。'
     return 1
 }
 

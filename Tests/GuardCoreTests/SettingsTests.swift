@@ -12,11 +12,13 @@ import Testing
         let value = try settings(Self.v120)
         #expect(value.pinnedProxy?.allowedNodeTypes == ["Vless"])
         #expect(value.pinnedProxy?.allowedGroupTypes == [.selector])
-        #expect(value.action.mode == .enforce && value.action.countdownSeconds == 10)
+        #expect(value.action.mode == .alertOnly && value.action.countdownSeconds == 10)
         #expect(value.protectedDomains == defaultProtectedDomains)
         #expect(value.thresholds == Thresholds())
-        let legacy = try settings("{\"policy\":\"tun\",\"socketPath\":\"/tmp/test.sock\"}")
-        #expect(legacy.connectivity.enabled && legacy.connectivity.minimumFailureSeconds == 30)
+        let explicit = Self.v120.replacingOccurrences(of: "\"policy\":", with: "\"action\":{\"mode\":\"enforce\"},\"policy\":")
+        let updated = try Settings.parse(mergedSettings(Data(explicit.utf8)))
+        #expect(updated.action.mode == .enforce)
+        #expect(updated.thresholds.listenerRecheckSeconds == 1)
     }
 
     @Test func readsNewOptions() throws {
@@ -49,6 +51,17 @@ import Testing
         "{\"pinnedProxy\":{\"port\":0,\"group\":\"G\",\"allowedNodes\":[\"a\"]}}"
     ])
     func rejectsInvalidFiles(json: String) {
+        var invalid = json
+        if var object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+           object["pinnedProxy"] == nil {
+            object["pinnedProxy"] = ["port": 17897, "group": "G", "allowedNodes": ["a"]]
+            invalid = String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        }
+        #expect(throws: ConfigurationError.self) { try settings(invalid) }
+    }
+
+    @Test(arguments: ["{}", #"{"pinnedProxy":null}"#, #"{"pinnedProxi":{"port":17897,"group":"G","allowedNodes":["a"]}}"#])
+    func requiresPin(json: String) {
         #expect(throws: ConfigurationError.self) { try settings(json) }
     }
 
@@ -57,7 +70,7 @@ import Testing
         let object = try #require(try JSONSerialization.jsonObject(with: merged) as? [String: Any])
         #expect(object["socketPath"] as? String == "/tmp/test.sock")
         #expect((object["connectivity"] as? [String: Any])?["enabled"] as? Bool == false)
-        #expect((object["action"] as? [String: Any])?["mode"] as? String == "enforce")
+        #expect((object["action"] as? [String: Any])?["mode"] as? String == "alert-only")
         let pin = try #require(object["pinnedProxy"] as? [String: Any])
         #expect(pin["nodeType"] as? String == "Vless" && pin["allowedNodeTypes"] == nil)
         #expect(object["protectedDomains"] == nil, "Built-in lists must stay upgradable")

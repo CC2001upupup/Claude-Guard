@@ -3,12 +3,15 @@ import Foundation
 // Check the listening socket without generating proxy requests or DNS lookups.
 // In service mode the core runs as root, so lsof may hide its descriptors.
 func ownsListener(_ listing: String, port: Int, corePID: pid_t) -> Bool {
+    var found = false
     for row in listing.split(separator: "\n") {
         let fields = row.split(whereSeparator: { $0.isWhitespace })
         guard fields.count > 10, fields[0] == "tcp4", fields[5] == "LISTEN" else { continue }
-        if fields[3] == "127.0.0.1.\(port)" && Int32(fields[10]) == corePID { return true }
+        guard fields[3].hasSuffix(".\(port)") else { continue }
+        guard fields[3] == "127.0.0.1.\(port)", Int32(fields[10]) == corePID, !found else { return false }
+        found = true
     }
-    return false
+    return found
 }
 
 func listenerTable() -> String? {
@@ -31,8 +34,7 @@ func listenerTable() -> String? {
     return text
 }
 
-/// Remembers the last confirmed listener owner so netstat is not run every
-/// second. Any change of core identity or port, or a forced check, bypasses it.
+/// Reuse ownership only inside the configured interval. The binding is checked independently.
 final class ListenerCache {
     private var port = 0
     private var core: CoreIdentity?
@@ -59,9 +61,9 @@ func pinnedMembers(_ pin: PinnedProxy, group: [String: Any]) -> [String]? {
           let names = group["all"] as? [String], let selected = group["now"] as? String,
           names.contains(selected), Set(names).count == names.count,
           names.allSatisfy({ $0 == "REJECT" || pin.allowedNodes.contains($0) }) else { return nil }
-    // A manual group needs an explicit blocked state. Automatic groups choose by
+    // A manual group must default to blocking if its saved choice disappears. Automatic groups choose by
     // themselves, so it is enough that every member is an allowed node.
-    if type == .selector && !names.contains("REJECT") { return nil }
+    if type == .selector && names.first != "REJECT" { return nil }
     return names
 }
 
@@ -152,14 +154,22 @@ final class Inspector {
             sample.verificationDetail = "core-identity:unavailable"
             return .pinUnverified
         }
-        switch listeners.owns(port: pin.port, core: peer, now: uptimeSeconds(),
-                              interval: settings.thresholds.listenerRecheckSeconds, force: retry) {
-        case .none:
-            sample.verificationDetail = "listener-table:unavailable"
-            return .pinUnverified
-        case .some(false): return .pinPort
-        case .some(true): break
+        // Collect independent failures. A missing listener or invalid selector
+        // must never turn a confirmed direct route into a countdown.
+        var issue: Decision?
+        var reason: String?
+        var immediate = false
+        func record(_ problem: Decision, _ detail: String?, direct: Bool = false) {
+            if issue == nil || (issue == .pinUnverified && problem != .pinUnverified) || (direct && !immediate) {
+                issue = problem
+                reason = detail
+                immediate = direct
+            }
         }
+        let owned = listeners.owns(port: pin.port, core: peer, now: uptimeSeconds(),
+                                   interval: settings.thresholds.listenerRecheckSeconds, force: retry)
+        if owned == nil { record(.pinUnverified, "listener-table:unavailable") }
+        if owned == false { record(.pinPort, "listener:missing-or-wrong-owner") }
         let groups = readFromCore("/proxies", socketPath: socketPath, peer: peer, timeout: 0.7,
                                   detail: &sample.verificationDetail)
         var tableData = groups?["proxies"] as? [String: [String: Any]]
@@ -171,43 +181,60 @@ final class Inspector {
             sample.usedIndividualLookups = tableData != nil
             sample.verificationDetail = extra.map { (original ?? "/proxies") + " " + $0 }
         }
-        if let proxies = tableData {
-            guard let selected = verifiedSelection(pin, proxies: proxies) else {
-                sample.directHazard = proxies[pin.group] != nil && leadsToDirect(pin.group, proxies: proxies)
-                return .pinGroup
-            }
+        let proxies = tableData ?? [:]
+        if tableData == nil {
+            record(.pinUnverified, sample.verificationDetail)
+        } else if let selected = verifiedSelection(pin, proxies: proxies) {
             sample.pinnedSelection = selected
+            if selected == "REJECT" { sample.offlineReason = "selector-reject" }
+            else if proxies[selected]?["alive"] as? Bool == false { sample.offlineReason = "node-reported-offline" }
+        } else {
+            record(.pinGroup, "selector:invalid-members-or-selection", direct: leadsToDirect(pin.group, proxies: proxies))
         }
-        // Verify the rules even if the selector query failed. A confirmed DIRECT
-        // rule must take precedence over the controller's retry window.
+        let groupUDP = proxies[pin.group]?["udp"] as? Bool
+        let nodeUDP = sample.pinnedSelection.flatMap { proxies[$0]?["udp"] as? Bool }
+        let skipGroupUDP = groupUDP == false || nodeUDP == false
+        if !skipGroupUDP && (groupUDP == nil || nodeUDP == nil) {
+            record(.pinUnverified, "selector:missing-udp-capability")
+        }
         var ruleIssue: String?
         let response = readFromCore("/rules", socketPath: socketPath, peer: peer,
                                     timeout: retry ? 1.6 : 0.7, detail: &ruleIssue)
-        guard let rules = response?["rules"] as? [[String: Any]] else {
-            sample.verificationDetail = ruleIssue ?? "/rules:invalid-response"
-            return .pinUnverified
+        if let rules = response?["rules"] as? [[String: Any]] {
+            var directTargets: Set<String> = ["DIRECT"]
+            for name in proxies.keys where leadsToDirect(name, proxies: proxies) { directTargets.insert(name) }
+            switch verdicts.verdict(rules, domains: settings.protectedDomains, group: pin.group, processes: processes,
+                                    skipGroupUDP: skipGroupUDP, directTargets: directTargets) {
+            case .pinned: break
+            case .misrouted(let target, let detail):
+                record(.pinRules, detail, direct: leadsToDirect(target, proxies: proxies))
+                if skipGroupUDP && detail.hasSuffix(" udp") { sample.warning = "udp-bypasses-pinned-group" }
+            case .unverifiable(let detail):
+                record(.pinUnverified, "opaque-" + detail)
+            }
+            if !ListenerProbe.hasBinding(rules, group: pin.group, noticeOnlyNames: processes.noticeOnlyNames) {
+                let override = rules.first { rule in
+                    rule["type"] as? String == "InName" && rule["payload"] as? String == pinnedInboundName &&
+                    (rule["extra"] as? [String: Any])?["disabled"] as? Bool != true
+                }
+                let direct = (override?["proxy"] as? String).map(directTargets.contains) ?? false
+                sample.listenerCheck = direct ? .direct : .mismatch
+                record(.pinBinding, "listener:missing-or-displaced-inbound-rules", direct: direct)
+            } else if owned == true && !immediate {
+                sample.listenerCheck = ListenerProbe.check(port: pin.port, socketPath: socketPath, peer: peer)
+                switch sample.listenerCheck {
+                case .verified: break
+                case .direct: record(.pinBinding, "listener:direct", direct: true)
+                case .mismatch: record(.pinBinding, "listener:wrong-route")
+                case .unverified: record(.pinUnverified, "listener:probe-inconclusive")
+                }
+            }
+        } else {
+            record(.pinUnverified, ruleIssue ?? "/rules:invalid-response")
         }
-        switch verdicts.verdict(rules, domains: settings.protectedDomains, group: pin.group, processes: processes) {
-        case .pinned: break
-        case .misrouted(let target, let detail):
-            sample.verificationDetail = detail
-            sample.directHazard = leadsToDirect(target, proxies: tableData ?? [:])
-            return .pinRules
-        case .unverifiable(let detail):
-            sample.verificationDetail = "opaque-" + detail
-            return .pinUnverified
-        }
-        guard let selected = sample.pinnedSelection else { return .pinUnverified }
-        if selected == "REJECT" {
-            sample.offlineReason = "selector-reject"
-        } else if tableData?[selected]?["alive"] as? Bool == false {
-            sample.offlineReason = "node-reported-offline"
-        }
-        if tableData?[selected]?["udp"] as? Bool == false || tableData?[pin.group]?["udp"] as? Bool == false,
-           RuleMatcher(rules).quicEscapes(domains: settings.protectedDomains, group: pin.group) {
-            sample.warning = "node-without-udp-lets-quic-bypass-group"
-        }
-        return nil
+        sample.directHazard = immediate
+        sample.verificationDetail = reason
+        return issue
     }
 
     func snapshot(settings: Settings, clashRunning running: Bool, processes: ClaudeProcessProfile,
@@ -242,6 +269,9 @@ final class Inspector {
         if checkPin, let pin = settings.pinnedProxy, !sample.directMode, settings.policy != .tun || sample.tun {
             let issue = inspectPin(pin, settings: settings, processes: processes, sample: &sample, retry: retry)
             sample.pinnedIssue = issue
+            if issue == nil, sample.listenerCheck == .verified {
+                sample.proxy = ProxyEndpoint(scheme: "http", port: pin.port)
+            }
         }
         return sample
     }
@@ -250,7 +280,7 @@ final class Inspector {
     // discarded on a retry, so every accepted check has current, consistent data.
     func checkedSnapshot(settings: Settings, clashRunning: Bool, processes: ClaudeProcessProfile, checkPin: Bool) -> Snapshot {
         let first = snapshot(settings: settings, clashRunning: clashRunning, processes: processes, checkPin: checkPin)
-        guard first.clashRunning, !first.directMode, !first.coreAvailable || first.pinnedIssue != nil else {
+        guard first.clashRunning, !first.directMode, !first.directHazard, !first.coreAvailable || first.pinnedIssue != nil else {
             return first
         }
         usleep(200_000)
