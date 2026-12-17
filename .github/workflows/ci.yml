@@ -21,7 +21,7 @@ jobs:
       - run: zsh Tests/Integration/preflight.zsh
       - run: zsh Tests/Integration/firewall.zsh
       - name: Check shell scripts
-        run: for file in lib/common.zsh *.command firewall/claude-guard-firewall Tests/Firewall/p2-0.zsh; do zsh -n "$file"; done
+        run: for file in lib/common.zsh *.command firewall/claude-guard-firewall Tests/Firewall/*.zsh; do zsh -n "$file"; done
 
   # Homebrew has no pinned version of Mihomo, so a failure here can also mean
   # that a new core behaves differently. Run the same command locally with any
