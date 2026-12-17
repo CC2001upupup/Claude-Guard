@@ -45,13 +45,9 @@ function claudeEligibleNodes(proxies, groups) {
 }
 
 function claudeRules() {
-  // Guard 用一次无载荷的回环 CONNECT 核对入口名称和规则。不要添加 proxy 覆盖分流。
-  var inbound = "IN-NAME," + CLAUDE_LISTENER;
-  var rules = [
-    "AND,((" + inbound + "),(IP-CIDR,127.0.0.1/32,no-resolve)),REJECT-DROP",
-    inbound + "," + CLAUDE_GROUP,
-    inbound + ",REJECT"
-  ];
+  // 这些规则约束从系统代理和 TUN 进入的流量，只在规则模式下有效。
+  // 专用入口直接绑定策略组，不经过规则表。
+  var rules = [];
   CLAUDE_DOMAINS.forEach(function (domain) {
     rules.push("DOMAIN-SUFFIX," + domain + "," + CLAUDE_GROUP);
   });
@@ -109,13 +105,17 @@ function applyClaudeProtection(config) {
   config["proxy-groups"] = [selector].concat(groups.filter(function (group) {
     return group.name !== CLAUDE_GROUP;
   }));
+  // proxy 让该入口跳过规则表。切到直连、全局模式或规则丢失时，仍走专用组。
   config.listeners = otherListeners.concat([{
     name: CLAUDE_LISTENER, type: "mixed", listen: "127.0.0.1",
-    port: CLAUDE_PORT, udp: false
+    port: CLAUDE_PORT, udp: false, proxy: CLAUDE_GROUP
   }]);
 
   var first = claudeRules();
-  config.rules = first.concat(rules.filter(function (rule) { return first.indexOf(rule) < 0; }));
+  config.rules = first.concat(rules.filter(function (rule) {
+    // 同时清理旧版模板留在最终配置里的入口规则。
+    return first.indexOf(rule) < 0 && String(rule).indexOf("IN-NAME," + CLAUDE_LISTENER) < 0;
+  }));
   config.mode = "rule";
   config["find-process-mode"] = "always";
 

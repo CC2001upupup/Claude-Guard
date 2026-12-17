@@ -44,23 +44,19 @@ test('Only pinned, unambiguous VLESS leaves may be selected', () => {
 });
 test('Guard sees every domain rule ahead of any previous policy', () => {
   const out = apply(fixture(), ['A','B']);
-  assert.deepEqual(out.rules.slice(0,3), [
-    'AND,((IN-NAME,claude-pinned-local),(IP-CIDR,127.0.0.1/32,no-resolve)),REJECT-DROP',
-    'IN-NAME,claude-pinned-local,'+group,
-    'IN-NAME,claude-pinned-local,REJECT'
-  ]);
-  assert.deepEqual(out.rules.slice(3,3+domains.length),domains.map(d => 'DOMAIN-SUFFIX,'+d+','+group));
+  assert.deepEqual(out.rules.slice(0,domains.length),domains.map(d => 'DOMAIN-SUFFIX,'+d+','+group));
   assert.equal(out['proxy-groups'][0]['disable-udp'], true);
   assert.equal(out['proxy-groups'][0].type, 'select');
   assert.deepEqual(out['proxy-groups'][0].proxies,['REJECT','A','B']);
   assert.equal(out.mode, 'rule');
   assert.equal(out['find-process-mode'], 'always');
-  assert.equal(out.listeners[1].proxy,undefined);
+  assert.equal(out.listeners[1].type,'mixed');
+  assert.equal(out.listeners[1].proxy,group);
   assert.equal(out.listeners[1].listen,'127.0.0.1');
   assert.equal(out.listeners[1].port,17897);
   assert.equal(out.listeners[1].udp,false);
   domains.forEach((domain,i) => {
-    assert.equal(out.rules[3+domains.length+i],'AND,((NETWORK,udp),(DOMAIN-SUFFIX,'+domain+')),REJECT');
+    assert.equal(out.rules[domains.length+i],'AND,((NETWORK,udp),(DOMAIN-SUFFIX,'+domain+')),REJECT');
     assert.deepEqual(out.dns['nameserver-policy']['+.'+domain], ['https://1.1.1.1/dns-query#'+group]);
   });
   assert.equal(out.rules.at(-1),'MATCH,normal');
@@ -75,6 +71,18 @@ test('Refreshing the same subscription keeps unrelated settings and no duplicate
   assert.deepEqual(out.dns['nameserver-policy']['+.example.test'],['127.0.0.1']);
   out.proxies=[];
   assert.deepEqual(apply(out,['A','B'])['proxy-groups'][0].proxies,['REJECT']);
+});
+test('The listener keeps its binding and rules from the previous template are dropped', () => {
+  const f = fixture();
+  f.listeners.push({name:'claude-pinned-local', type:'mixed', listen:'0.0.0.0', port:1, udp:true, proxy:'DIRECT'});
+  f.rules.unshift('AND,((IN-NAME,claude-pinned-local),(IP-CIDR,127.0.0.1/32,no-resolve)),REJECT-DROP',
+    'IN-NAME,claude-pinned-local,'+group, 'IN-NAME,claude-pinned-local,REJECT', 'IN-NAME,other,DIRECT');
+  const out = apply(f, ['A']);
+  assert.deepEqual(out.listeners.filter(l => l.name === 'claude-pinned-local'), [
+    {name:'claude-pinned-local', type:'mixed', listen:'127.0.0.1', port:17897, udp:false, proxy:group}
+  ]);
+  assert.ok(!out.rules.some(r => r.includes('claude-pinned-local')));
+  assert.ok(out.rules.includes('IN-NAME,other,DIRECT'));
 });
 test('A missing primary never promotes a backup to the default selection', () => {
   const input = fixture();
