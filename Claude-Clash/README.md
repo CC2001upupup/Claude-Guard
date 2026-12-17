@@ -30,6 +30,8 @@ cp -n settings.example.json settings.json
 | 节点类型 | `CLAUDE_NODE_TYPES` 默认 `["vless"]` | Guard 的 `pinnedProxy.allowedNodeTypes` 默认 `["Vless"]`，注意首字母大写 |
 | 受保护域名 | `CLAUDE_DOMAINS` | Guard 的 `protectedDomains`，不填写时使用相同的默认列表 |
 
+代理地址请写 `127.0.0.1`，不要写 `localhost`。macOS 会先把 `localhost` 解析成 IPv6 的 `::1`，而专用入口只监听 IPv4，Guard 也只核验 IPv4 上的归属。
+
 ## 规则顺序
 
 [扩展脚本](clash-verge.js) 把十条域名规则放在最前面，约束从系统代理和 TUN 进入的流量。专用入口直接绑定策略组，不经过这些规则。完整模板还包含代理组、监听器、UDP 拦截、进程规则和 DNS。
