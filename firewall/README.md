@@ -63,4 +63,6 @@ sudo zsh Tests/Firewall/p2-0.zsh en1 <测试机 IPv4> <测试机 IPv6> <端口>
 
 **2026-12-17，真正的 Claude 网段，Clash 正常，5 分钟。** 经代理访问 `claude.ai` 和 `api.anthropic.com`、其他网站的 IPv6 直连，在装载前后都正常。拦截计数为 0。
 
-故障测试用 `sudo zsh Tests/Firewall/p2-1-fault.zsh en1`，需要先退出 Claude，再按提示切换 Clash。尚未运行。
+**2026-12-17，真正的 Claude 网段，故障测试。** 八项全部通过，en1 上发往该网段的包均为 0，且每项都有防火墙拦截计数：Clash 正常时的 IPv6 直连；直连模式下经系统代理的 IPv4、不走代理的 IPv4 和 IPv6；TUN 关闭和 Clash 退出后的 IPv4 和 IPv6。重跑用 `sudo zsh Tests/Firewall/p2-1-fault.zsh en1`，需要先退出 Claude。
+
+流量由 curl 发出，每项只测了一次。未测：Desktop 与浏览器的真实重连、故障瞬间的已有代理连接、DNS、切网、睡眠唤醒、`/etc/pf.conf` 重载、重启，以及真实安装和卸载。
