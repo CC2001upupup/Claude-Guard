@@ -29,33 +29,58 @@ func findClaudeCLI(_ settings: TargetSettings.CLI, table: ProcessTable = Process
     }
 }
 
-/// Parse only the interpreter options before the entry point. An unknown
-/// option may consume the next argument, so never guess that it is a script.
+/// Interpreter options whose value is the next argument. Anything else that
+/// starts with `--` is a switch or carries its value after `=`.
+private let nodeValueOptions: Set<String> = [
+    "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+    "--env-file", "--env-file-if-exists", "--icu-data-dir", "--openssl-config", "--title",
+    "--redirect-warnings", "--disable-warning", "--unhandled-rejections", "--trace-event-categories",
+    "--trace-event-file-pattern", "--diagnostic-dir", "--report-dir", "--report-directory", "--report-filename",
+    "--report-signal", "--cpu-prof-dir", "--cpu-prof-name", "--cpu-prof-interval", "--heap-prof-dir",
+    "--heap-prof-name", "--heap-prof-interval", "--heapsnapshot-signal", "--heapsnapshot-near-heap-limit",
+    "--input-type", "--experimental-default-type", "--experimental-config-file", "--dns-result-order",
+    "--inspect-port", "--debug-port", "--inspect-publish-uid", "--localstorage-file", "--max-http-header-size",
+    "--network-family-autoselection-attempt-timeout", "--secure-heap", "--secure-heap-min", "--tls-cipher-list",
+    "--tls-keylog", "--use-largepages", "--v8-pool-size", "--watch-path", "--watch-kill-signal",
+    "--allow-fs-read", "--allow-fs-write", "--disable-proto", "--max-old-space-size"
+]
+private let bunValueOptions: Set<String> = [
+    "-r", "--preload", "--require", "--import", "--cwd", "--config", "--env-file", "--conditions", "--port",
+    "-d", "--define", "--drop", "-l", "--loader", "--main-fields", "--extension-order", "--tsconfig-override",
+    "--title", "--install", "--shell", "--max-http-header-size", "--dns-result-order", "--unhandled-rejections",
+    "--user-agent", "--jsx-factory", "--jsx-fragment", "--jsx-import-source", "--jsx-runtime", "-F", "--filter",
+    "--elide-lines", "--fetch-preconnect"
+]
+/// Modes in which a following path is data, not a program that runs.
+private let nonScriptModes: Set<String> = [
+    "-", "-e", "--eval", "-p", "--print", "-pe", "-i", "--interactive", "-c", "--check", "-h", "--help",
+    "-v", "--version", "--test", "--run", "--v8-options", "--prof-process", "--completion-bash",
+    "--build-snapshot", "--build-snapshot-config", "--build-sea", "--experimental-sea-config", "--revision"
+]
+
+/// Parses the interpreter options before the entry point. An option that is not
+/// listed must not hide Claude Code: every Node release adds new ones.
 func isClaudeScript(_ arguments: [String], markers: [String], runtime: String = "node") -> Bool {
-    let values: Set<String> = ["-r", "--require", "--import", "--loader", "--experimental-loader",
-        "-C", "--conditions", "--env-file", "--env-file-if-exists", "--icu-data-dir", "--openssl-config",
-        "--redirect-warnings", "--diagnostic-dir", "--title", "--max-old-space-size"]
-    let switches: Set<String> = ["--no-warnings", "--trace-warnings", "--trace-deprecation", "--no-deprecation",
-        "--enable-source-maps", "--preserve-symlinks", "--preserve-symlinks-main", "--experimental-modules",
-        "--inspect", "--inspect-brk", "--watch", "--expose-gc", "--no-addons", "--use-openssl-ca",
-        "--use-system-ca", "--use-bundled-ca"]
+    let bun = runtime == "bun"
+    let values = bun ? bunValueOptions : nodeValueOptions
     var args = arguments.dropFirst()
     var bunRun = false
     while let option = args.first {
         if option == "--" { args = args.dropFirst(); break }
-        if runtime == "bun", option == "run", !bunRun { bunRun = true; args = args.dropFirst(); continue }
+        if bun, option == "run", !bunRun { bunRun = true; args = args.dropFirst(); continue }
         guard option.hasPrefix("-") else { break }
         args = args.dropFirst()
-        if values.contains(option) || (runtime == "bun" && ["--preload", "--cwd", "--config"].contains(option)) {
+        let parts = option.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        // Node accepts --max_old_space_size as well.
+        let name = option.hasPrefix("--") ? parts[0].replacingOccurrences(of: "_", with: "-") : String(parts[0])
+        // In Bun these two mean --config and automatic installation.
+        let bunSwitch = bun && ["-b", "-c", "-i"].contains(name)
+        if nonScriptModes.contains(name) && !bunSwitch { return false }
+        if parts.count == 1 && values.contains(name) {
             guard !args.isEmpty else { return false }
             args = args.dropFirst()
-        } else if switches.contains(option) || (runtime == "bun" && option == "--bun") {
-            continue
-        } else if let equal = option.firstIndex(of: "="),
-                  values.contains(String(option[..<equal])) || switches.contains(String(option[..<equal])) {
-            continue
-        } else {
-            // Includes stdin, eval/print and test modes, including combined short flags.
+        } else if !name.hasPrefix("--"), !values.contains(name), !bunSwitch {
+            // Combined or unknown short flags, such as -pe, may carry inline code.
             return false
         }
     }
