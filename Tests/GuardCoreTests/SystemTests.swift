@@ -41,6 +41,18 @@ import Testing
         #expect(findClaudeCLI(off, table: table, user: 501).isEmpty)
     }
 
+    @Test func listsTheUsersProcesses() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        defer { child.terminate() }
+        let listed = userProcessIDs()
+        #expect(listed.contains(getpid()) && listed.contains(child.processIdentifier) && !listed.contains(1))
+        #expect(kernelExecutablePath(child.processIdentifier) == "/bin/sleep" && kernelExecutablePath(-1) == nil)
+        #expect(Set(listed).count == listed.count && listed.allSatisfy { $0 > 0 })
+    }
+
     @Test func argumentsStopBeforeTheEnvironment() throws {
         let bytes: [UInt8] = [2, 0, 0, 0] + Array("/bin/x\0\0\0x\0two\0SECRET=1\0".utf8)
         #expect(parseProcessArguments(bytes) == ["x", "two"])

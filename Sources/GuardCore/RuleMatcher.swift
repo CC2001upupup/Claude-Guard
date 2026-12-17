@@ -353,10 +353,22 @@ struct RuleMatcher {
     }
 }
 
-/// `/rules` rarely changes; only its hit counters do. Reuse the last verdict
+/// `/rules` rarely changes; only its hit counters do. Parse the rules only when
+/// a field that `RuleMatcher` reads has changed, and reuse the last verdict
 /// while the parsed rules and inputs are equal.
 final class RuleVerdictCache {
-    private var rules: [RuleMatcher.Rule] = []
+    /// Exactly the fields that `RuleMatcher.init` reads.
+    private struct Source: Equatable {
+        let type: String?, payload: String?, target: String?, disabled: Bool
+        init(_ raw: [String: Any]) {
+            type = raw["type"] as? String
+            payload = raw["payload"] as? String
+            target = raw["proxy"] as? String
+            disabled = (raw["extra"] as? [String: Any])?["disabled"] as? Bool == true
+        }
+    }
+    private var sources: [Source]?
+    private var matcher = RuleMatcher([])
     private var domains: [String] = []
     private var group = ""
     private var processes = ClaudeProcessProfile(paths: [])
@@ -368,9 +380,17 @@ final class RuleVerdictCache {
 
     func verdict(_ raw: [[String: Any]], domains: [String], group: String, processes: ClaudeProcessProfile,
                  skipGroupUDP: Bool = false, directTargets: Set<String> = ["DIRECT"]) -> RuleVerdict {
-        let matcher = RuleMatcher(raw)
-        if matcher.rules != rules { revision += 1 }
-        if let cached, matcher.rules == rules, domains == self.domains, group == self.group, processes == self.processes,
+        let current = raw.map(Source.init)
+        if current != sources {
+            let updated = RuleMatcher(raw)
+            sources = current
+            if updated.rules != matcher.rules {
+                matcher = updated
+                cached = nil
+                revision += 1
+            }
+        }
+        if let cached, domains == self.domains, group == self.group, processes == self.processes,
            skipGroupUDP == self.skipGroupUDP, directTargets == self.directTargets {
             return cached
         }
@@ -378,7 +398,7 @@ final class RuleVerdictCache {
                                      skipGroupUDP: skipGroupUDP, directTargets: directTargets)
         self.skipGroupUDP = skipGroupUDP
         self.directTargets = directTargets
-        (rules, self.domains, self.group, self.processes, cached) = (matcher.rules, domains, group, processes, result)
+        (self.domains, self.group, self.processes, cached) = (domains, group, processes, result)
         return result
     }
 }

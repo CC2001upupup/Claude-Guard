@@ -61,6 +61,16 @@ guard_require_protected() {
         fi
     fi
     detail=$(/usr/bin/plutil -extract verificationDetail raw -o - "$report" 2>/dev/null) || detail=''
+    # 其他检查都通过、只是节点不可用时，explanation 会写“检查通过”，所以单独说明原因。
+    # 还有其他故障时走下面的完整提示，避免掩盖。
+    [[ -z "$warning" && "$decision" == (configured-awaiting-connection|protected-offline) ]] && case "$offline" in
+        selector-reject)
+            print -u2 '当前检查未通过：专用组选中了 REJECT，Claude 的流量会被全部拦下。请先在 Clash Verge 中选择节点。'
+            return 1 ;;
+        node-reported-offline)
+            print -u2 -r -- "当前检查未通过：Clash 报告节点 ${selection} 离线。请换一个节点，或等它恢复后重试。"
+            return 1 ;;
+    esac
     print -u2 -r -- "当前检查未通过：$(/usr/bin/plutil -extract explanation raw -o - "$report")（$decision${pin:+，$pin}${detail:+，$detail}）"
     print -u2 -r -- "专用入口核验结果为 ${binding:-未知}${warning:+，告警为 $warning}。"
     [[ "$offline" == selector-reject ]] && print -u2 '专用组当前选中 REJECT，请先在 Clash Verge 中选择节点。'

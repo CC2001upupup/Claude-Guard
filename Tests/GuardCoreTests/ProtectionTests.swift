@@ -105,7 +105,13 @@ import Testing
                 #expect(!check(args + [mode, script]), "\(args) \(mode)")
             }
         }
-        for args in [["--smol"], ["--bun", "--smol", "run"], ["-b"], ["-i"], ["--cwd", "/tmp"]] {
+        // Bun's `-c, --config <PATH>?` never takes the next argument, so that one is the program.
+        for option in ["-c", "--config"] {
+            #expect(check([option, script], runtime: "bun"))
+            #expect(!check([option, "custom.toml", script], runtime: "bun"))
+        }
+        for args in [["--smol"], ["--bun", "--smol", "run"], ["-b"], ["-i"], ["--cwd", "/tmp"], ["-c=custom.toml"],
+                     ["--config=custom.toml"], ["--console-depth", "4"], ["--disable-warning", "DEP0040"]] {
             #expect(check(args + [script], runtime: "bun"), "\(args)")
             #expect(!check(args + ["-e", script], runtime: "bun") && !check(args + ["test", script], runtime: "bun"))
         }

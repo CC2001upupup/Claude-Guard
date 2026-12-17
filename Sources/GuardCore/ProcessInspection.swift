@@ -17,6 +17,11 @@ func globMatches(_ pattern: String, _ value: String) -> Bool {
 func executablePath(for pid: pid_t) -> String? {
     // Signal 0 only checks existence/permission; it never signals the process.
     guard pid > 0, kill(pid, 0) == 0 else { return nil }
+    return kernelExecutablePath(pid)
+}
+
+func kernelExecutablePath(_ pid: pid_t) -> String? {
+    guard pid > 0 else { return nil }
     // PROC_PIDPATHINFO_MAXSIZE is a C expression macro not imported by Swift.
     var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
     let length = buffer.withUnsafeMutableBytes {
@@ -35,6 +40,19 @@ func allProcessIDs() -> [pid_t] {
     }
     guard count > 0 else { return [] }
     return Array(pids.prefix(Int(count))).filter { $0 > 0 }
+}
+
+/// Processes of the current user. Guard scans every second, and asking the
+/// kernel for these only avoids a lookup for each system process.
+func userProcessIDs() -> [pid_t] {
+    let type = UInt32(PROC_UID_ONLY), user = getuid()
+    let stride = MemoryLayout<pid_t>.stride
+    let needed = Int(proc_listpids(type, user, nil, 0))
+    guard needed > 0 else { return allProcessIDs() }
+    var pids = [pid_t](repeating: 0, count: needed / stride + 128)
+    let bytes = pids.withUnsafeMutableBytes { proc_listpids(type, user, $0.baseAddress, Int32($0.count)) }
+    guard bytes > 0 else { return allProcessIDs() }
+    return Array(pids.prefix(Int(bytes) / stride)).filter { $0 > 0 }
 }
 
 func applicationExecutablePaths(bundleID: String) -> Set<String> {

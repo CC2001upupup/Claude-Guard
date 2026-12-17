@@ -128,4 +128,23 @@ import Testing
         #expect(check([]).isMisrouted)
         #expect(check(domainRules) == .pinned)
     }
+
+    @Test func ruleCacheIgnoresOnlyHitCounters() {
+        let cache = RuleVerdictCache()
+        func check(_ rules: [[String: Any]]) -> RuleVerdict {
+            cache.verdict(rules, domains: defaultProtectedDomains, group: group, processes: allProcesses)
+        }
+        func extra(_ value: [String: Any]) -> [[String: Any]] {
+            domainRules.map { $0.merging(["extra": value]) { $1 } }
+        }
+        #expect(check(extra(["disabled": false, "hitCount": 1])) == .pinned)
+        let revision = cache.revision
+        #expect(check(extra(["disabled": false, "hitCount": 2])) == .pinned && cache.revision == revision)
+        #expect(check(extra(["disabled": true, "hitCount": 2])).isMisrouted && cache.revision == revision + 1)
+        #expect(check(domainRules) == .pinned)
+        var retargeted = domainRules
+        retargeted[0]["proxy"] = "DIRECT"
+        #expect(check(retargeted).isMisrouted)
+        #expect(check([rule("DomainKeyword", "claude", "DIRECT")] + domainRules).isMisrouted)
+    }
 }

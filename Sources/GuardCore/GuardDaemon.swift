@@ -59,6 +59,7 @@ final class GuardDaemon {
     var lastDecision: Decision?
     var lastTerminationNotice: (decision: Decision, at: Double)?
     var knownTargetPIDs = Set<pid_t>()
+    private var lastScan: (targets: RunningTargets, at: Double)?
 
     init(settings: Settings, configPath: String?, dryRun: Bool, logger: GuardLogger, notifier: Notifier = Notifier()) {
         self.settings = settings
@@ -82,9 +83,16 @@ final class GuardDaemon {
 
     // MARK: Enforcement
 
+    /// The scan that started this check is recent enough while nothing is going
+    /// to be stopped. Warnings and terminations always use a new one.
+    private func currentTargets(for decision: Decision, now: Double) -> RunningTargets {
+        if !decision.shouldTerminate, !decision.isRechecking, let last = lastScan, now - last.at < 1 { return last.targets }
+        return RunningTargets.scan(settings.targets)
+    }
+
     func enforce(_ decision: Decision) {
         let now = uptimeSeconds()
-        let targets = RunningTargets.scan(settings.targets)
+        let targets = currentTargets(for: decision, now: now)
         let newlyOpened = !targets.pids.subtracting(knownTargetPIDs).isEmpty
         knownTargetPIDs = targets.pids
         if decision == .nodeUnavailable && newlyOpened {
@@ -202,6 +210,7 @@ final class GuardDaemon {
         }
         if updated.action.mode == .alertOnly || !updated.targets.cli.enabled { terminator.cancelPending() }
         settings = updated
+        lastScan = nil
         claudePatterns = claudePathPatterns(updated.targets)
         logger.update(limits: updated.log)
         if sourceChanged {
@@ -385,6 +394,7 @@ final class GuardDaemon {
         let settings = self.settings
         let running = clashMonitor.isRunning()
         let targets = RunningTargets.scan(settings.targets)
+        lastScan = (targets, uptimeSeconds())
         // No polling of the pinned path while nothing needs it.
         let checkPin = !targets.isEmpty || (!latestBrowsers.isEmpty && uptimeSeconds() - browsersSeenAt <= 60)
         // Browser-only conflicts must never terminate unrelated Desktop/CLI work.
