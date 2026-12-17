@@ -36,7 +36,9 @@ firewall/claude-guard-firewall check
 sudo firewall/claude-guard-firewall off
 ```
 
-`off` 只清除自己的锚点并归还自己的 PF 令牌。不清空全局连接状态，也不停用其他程序正在使用的 PF。没有运行 `install` 时，重启也会清除规则。已经安装的，改用 `uninstall`。
+`off` 只清除自己的锚点并归还自己的 PF 令牌。装载时会清除发往上述网段的旧连接状态，防止它们绕过新规则，不清空其他连接的状态，也不停用其他程序正在使用的 PF。没有运行 `install` 时，重启也会清除规则。已经安装的，改用 `uninstall`。
+
+已经安装的要更新，先 `uninstall` 再 `install`，中间几秒没有这层保护。
 
 ## P2-0 实测
 
@@ -64,5 +66,7 @@ sudo zsh Tests/Firewall/p2-0.zsh en1 <测试机 IPv4> <测试机 IPv6> <端口>
 **2026-12-17，真正的 Claude 网段，Clash 正常，5 分钟。** 经代理访问 `claude.ai` 和 `api.anthropic.com`、其他网站的 IPv6 直连，在装载前后都正常。拦截计数为 0。
 
 **2026-12-17，真正的 Claude 网段，故障测试。** 八项全部通过，en1 上发往该网段的包均为 0，且每项都有防火墙拦截计数：Clash 正常时的 IPv6 直连；直连模式下经系统代理的 IPv4、不走代理的 IPv4 和 IPv6；TUN 关闭和 Clash 退出后的 IPv4 和 IPv6。重跑用 `sudo zsh Tests/Firewall/p2-1-fault.zsh en1`，需要先退出 Claude。
+
+以下改动晚于上面的实测，只通过了离线测试，还没有在真实 PF 上验证：PF 被其他程序停用后重新取令牌、装载后清除发往目标网段的旧状态。
 
 流量由 curl 发出，每项只测了一次。未测：Desktop 与浏览器的真实重连、故障瞬间的已有代理连接、DNS、切网、睡眠唤醒、`/etc/pf.conf` 重载、重启，以及真实安装和卸载。

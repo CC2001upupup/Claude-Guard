@@ -14,6 +14,7 @@ LABEL='local.claude-guard.firewall'
 
 PFCTL=/sbin/pfctl
 NETSTAT=/usr/sbin/netstat
+IFCONFIG=/sbin/ifconfig
 LAUNCHCTL=/bin/launchctl
 PREFIX=''
 # 离线测试用替身代替系统命令。以 root 运行时一律忽略。
@@ -21,6 +22,7 @@ if (( EUID != 0 )) && [[ -n "${CLAUDE_GUARD_FW_TEST:-}" ]]; then
     PREFIX="$CLAUDE_GUARD_FW_TEST"
     PFCTL="$PREFIX/pfctl"
     NETSTAT="$PREFIX/netstat"
+    IFCONFIG="$PREFIX/ifconfig"
     LAUNCHCTL="$PREFIX/launchctl"
 fi
 INSTALL_DIRECTORY="$PREFIX/Library/Application Support/ClaudeGuardFirewall"
@@ -51,23 +53,49 @@ rules() {
 # 正常代理时，不应有连接从物理网卡直达这些网段。
 # 已有这种连接，说明正在直连，或者代理节点自己就在网段内。
 # 只看当前连接，没有发现不代表所有节点都不冲突。
+# 本机地址属于隧道或回环接口的不算，规则本来也不管这些接口。查不到归属的仍然算。
 direct_connections() {
-    "$NETSTAT" -anlW -p tcp | /usr/bin/awk '
+    local elsewhere
+    elsewhere=$("$IFCONFIG" | /usr/bin/awk '
+        /^[a-z]/ { name = $1; sub(/:$/, "", name); physical = name ~ /^(en|bridge|pdp_ip)[0-9]+$/ }
+        /^[ \t]+inet6? / && !physical { print $2 }')
+    "$NETSTAT" -anlW -p tcp | ELSEWHERE="$elsewhere" /usr/bin/awk '
+        BEGIN { count = split(ENVIRON["ELSEWHERE"], list, "\n"); for (i = 1; i <= count; i++) skip[list[i]] = 1 }
         $1 ~ /^tcp/ && $6 == "ESTABLISHED" {
-            if ($4 ~ /^198\.1[89]\./ || $4 ~ /^127\./) next
+            address = $4; sub(/\.[0-9]+$/, "", address)
+            if (address in skip || address ~ /^198\.1[89]\./ || address ~ /^127\./) next
             if ($5 ~ /^160\.79\.10[45]\./ || $5 ~ /^2607:6bc0:(:|0:|0000:)/) print $4 " -> " $5
         }'
 }
 
-loaded() {
-    [[ -n "$("$PFCTL" -a "$ANCHOR" -s rules 2>/dev/null)" ]] || return 1
-    "$PFCTL" -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled'
+has_rules() { [[ -n "$("$PFCTL" -a "$ANCHOR" -s rules 2>/dev/null)" ]]; }
+pf_enabled() { "$PFCTL" -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled'; }
+loaded() { has_rules && pf_enabled; }
+
+release_token() {
+    local token
+    [[ -s "$TOKEN" ]] || return 0
+    token=$(/bin/cat "$TOKEN")
+    [[ "$token" == <-> ]] && { "$PFCTL" -X "$token" 2>/dev/null || true; }
+    /bin/rm -f "$TOKEN"
+}
+
+# 其他规则集留下的连接状态会绕过新规则。只清除发往拦截地址的状态，不动其他连接。
+clear_states() {
+    local target any
+    for target in "$@"; do
+        [[ "$target" == *:* ]] && any='::/0' || any='0.0.0.0/0'
+        "$PFCTL" -k "$any" -k "$target" 2>/dev/null || print -u2 -r -- "提醒：没能清除发往 $target 的旧连接状态，已有连接可能暂时不受新规则约束。"
+    done
 }
 
 turn_on() {
     local file output token
+    local -a targets
+    targets=("$@")
+    (( $#targets )) || targets=($RANGES)
     file=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/claude-guard-fw.XXXXXXXX")
-    rules "$@" > "$file"
+    rules $targets > "$file"
     if ! "$PFCTL" -n -a "$ANCHOR" -f "$file" 2>/dev/null; then
         /bin/rm -f "$file"; fail '规则没有通过语法检查，未装载。'
     fi
@@ -75,6 +103,8 @@ turn_on() {
         /bin/rm -f "$file"; turn_off; fail '规则装载失败，已撤销。'
     fi
     /bin/rm -f "$file"
+    # PF 被其他程序强制停用后，旧令牌已经失效，要重新取。
+    pf_enabled || release_token
     # PF 按引用计数启用。只取一次令牌，撤销时只归还自己的。
     if [[ ! -s "$TOKEN" ]]; then
         output=$("$PFCTL" -E 2>&1) || { turn_off; fail 'PF 启用失败，已撤销。'; }
@@ -83,19 +113,15 @@ turn_on() {
         print -r -- "$token" > "$TOKEN"
     fi
     loaded || { turn_off; fail '装载后核对失败，已撤销。'; }
+    clear_states $targets
 }
 
 # 只清理自己的锚点和令牌。不动全局状态表，也不停用整个 PF。
 turn_off() {
-    local token
     "$PFCTL" -a "$ANCHOR" -F rules 2>/dev/null || true
     "$PFCTL" -a "$ANCHOR" -t claude_guard -T kill 2>/dev/null || true
-    if [[ -s "$TOKEN" ]]; then
-        token=$(/bin/cat "$TOKEN")
-        [[ "$token" == <-> ]] && { "$PFCTL" -X "$token" 2>/dev/null || true; }
-        /bin/rm -f "$TOKEN"
-    fi
-    [[ -z "$("$PFCTL" -a "$ANCHOR" -s rules 2>/dev/null)" ]] || { print -u2 '规则仍未清除，请重试。'; return 1; }
+    release_token
+    ! has_rules || { print -u2 '规则仍未清除，请重试。'; return 1; }
 }
 
 require_no_conflict() {
@@ -163,6 +189,7 @@ case "$command" in
             [[ "$address" =~ '^[0-9]+(\.[0-9]+){3}$' || ( "$address" == *:* && "$address" =~ '^[0-9a-fA-F:]+$' ) ]] || fail "不是单个 IP 地址：$address"
         done
         [[ ! -e "$DAEMON" ]] || fail '开机服务已安装，请先 uninstall 再测试。'
+        ! has_rules || fail '已经装载了规则，测试会把它替换掉。请先运行 off。'
         turn_on "$@"
         print -r -- '测试规则已装载，只影响给出的地址。'
         ;;

@@ -23,6 +23,7 @@ case "$*" in
     '-a com.apple/900.claude-guard -t claude_guard -T kill') ;;
     '-E') [[ ! -e "$d/fail-enable" ]] || exit 1; touch "$d/enabled"; print -u2 'pf enabled'; print -u2 'Token : 12345' ;;
     '-X 12345') rm -f "$d/enabled" ;;
+    '-k 0.0.0.0/0 -k 160.79.104.0/23'|'-k ::/0 -k 2607:6bc0::/48'|'-k 0.0.0.0/0 -k 192.0.2.10'|'-k ::/0 -k 2001:db8::10') [[ ! -e "$d/fail-states" ]] ;;
     '-s info') [[ -e "$d/enabled" ]] && print 'Status: Enabled for 0 days' || print 'Status: Disabled' ;;
     *) print -u2 "意外的 pfctl 调用：$*"; print -r -- "$*" >> "$d/unexpected"; exit 9 ;;
 esac
@@ -30,6 +31,18 @@ S
 cat > "$work/netstat" <<'S'
 #!/bin/zsh
 cat "${0:A:h}/connections"
+S
+cat > "$work/ifconfig" <<'S'
+#!/bin/zsh
+print 'lo0: flags=8049<UP,LOOPBACK> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+\tinet6 ::1 prefixlen 128
+en1: flags=8863<UP,BROADCAST> mtu 1500
+\tinet6 2001:db8::1 prefixlen 64 autoconf secured
+\tinet 192.168.1.2 netmask 0xffffff00 broadcast 192.168.1.255
+utun5: flags=8051<UP,POINTOPOINT> mtu 9000
+\tinet 172.19.0.1 --> 172.19.0.1 netmask 0xfffffffc
+\tinet6 fdfe:dcba:9876::1 prefixlen 126'
 S
 cat > "$work/launchctl" <<'S'
 #!/bin/zsh
@@ -40,10 +53,13 @@ case "$1" in
     print) [[ -e "$d/service" ]] ;;
 esac
 S
-chmod +x "$work/pfctl" "$work/netstat" "$work/launchctl"
+chmod +x "$work/pfctl" "$work/ifconfig" "$work/netstat" "$work/launchctl"
 # 经 TUN 的连接和代理节点连接都是正常情况。
 clean='tcp4 0 0 198.18.0.1.5000 160.79.104.10.443 ESTABLISHED
 tcp4 0 0 192.168.1.2.5001 203.0.113.9.443 ESTABLISHED
+tcp4 0 0 172.19.0.1.5005 160.79.104.10.443 ESTABLISHED
+tcp6 0 0 fdfe:dcba:9876::1.5006 2607:6bc0::10.443 ESTABLISHED
+tcp6 0 0 ::1.5007 2607:6bc0::10.443 ESTABLISHED
 tcp4 0 0 192.168.1.2.5002 160.79.106.10.443 ESTABLISHED'
 print -r -- "$clean" > "$work/connections"
 
@@ -60,7 +76,8 @@ expect '覆盖 en1 与后插的 en31' 'grep -q "on en1 " "$work/parsed" && grep 
 expect '只有两个网段' 'grep -q "{ 160.79.104.0/23 2607:6bc0::/48 }" "$work/parsed"'
 
 expect 'check 不装载' '"$tool" check >/dev/null && [[ ! -e "$work/loaded" ]]'
-for line in 'tcp4 0 0 192.168.1.2.5003 160.79.105.10.443 ESTABLISHED' 'tcp6 0 0 2001:db8::1.5004 2607:6bc0::10.443 ESTABLISHED'; do
+for line in 'tcp4 0 0 192.168.1.2.5003 160.79.105.10.443 ESTABLISHED' 'tcp6 0 0 2001:db8::1.5004 2607:6bc0::10.443 ESTABLISHED' \
+            'tcp4 0 0 172.19.0.9.5008 160.79.104.10.443 ESTABLISHED'; do
     print -r -- "$clean"$'\n'"$line" > "$work/connections"
     refuse '有直连时 check 要失败' check
     refuse '有直连时拒绝装载' on
@@ -74,6 +91,14 @@ expect '装载后状态正常' '"$tool" status >/dev/null'
 expect '重复装载只取一次令牌' '[[ $(grep -c "^-E" "$work/calls") == 1 ]]'
 rm "$work/loaded"; "$tool" ensure
 expect '规则被清掉后能补回' '"$tool" status >/dev/null'
+expect '只清除发往 Claude 网段的旧状态' '[[ $(grep "^-k" "$work/calls" | sort -u | wc -l) -eq 2 ]]'
+refuse '正式规则生效时不能进测试模式' test 192.0.2.10
+expect '拒绝测试后正式规则还在' 'grep -q "160.79.104.0/23" "$work/loaded" && "$tool" status >/dev/null'
+for command in ensure on; do
+    # 其他程序用 pfctl -d 停用了 PF，令牌文件还在。
+    rm "$work/enabled"; : > "$work/calls"; "$tool" "$command" >/dev/null
+    expect "PF 被外部停用后，$command 一次就能恢复" '"$tool" status >/dev/null && [[ $(grep -c "^-E" "$work/calls") == 1 ]] && grep -qx -- "-X 12345" "$work/calls"'
+done
 "$tool" off >/dev/null; "$tool" off >/dev/null
 expect '撤销干净，可重复执行' "$gone"
 refuse '撤销后 status 报未生效' status
@@ -82,6 +107,10 @@ touch "$work/fail-enable"; refuse 'PF 启用失败要报错' on; rm "$work/fail-
 expect '启用失败后没有残留' "$gone"
 touch "$work/fail-load"; refuse '装载失败要报错' on; rm "$work/fail-load"
 expect '装载失败后没有残留' "$gone"
+
+touch "$work/fail-states"
+expect '旧状态清不掉时保留规则并提醒' '[[ "$("$tool" on 2>&1)" == *没能清除* ]] && "$tool" status >/dev/null'
+rm "$work/fail-states"; "$tool" off >/dev/null
 
 refuse '测试地址不能是网段' test 0.0.0.0/0
 refuse '测试地址不能注入规则' test '1.1.1.1 } pass all'
