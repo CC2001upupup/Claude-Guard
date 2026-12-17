@@ -203,7 +203,7 @@ final class Inspector {
         } else if tableData?[selected]?["alive"] as? Bool == false {
             sample.offlineReason = "node-reported-offline"
         }
-        if tableData?[selected]?["udp"] as? Bool == false,
+        if tableData?[selected]?["udp"] as? Bool == false || tableData?[pin.group]?["udp"] as? Bool == false,
            RuleMatcher(rules).quicEscapes(domains: settings.protectedDomains, group: pin.group) {
             sample.warning = "node-without-udp-lets-quic-bypass-group"
         }

@@ -83,7 +83,7 @@ import Testing
         #expect(verdict([rule("AND", "broken((", "DIRECT")] + domainRules).isUnverifiable)
     }
 
-    /// Fixture: `/rules` of Mihomo 1.19.33 running clash/claude-guard-script.js.
+    /// Fixture: `/rules` of Mihomo 1.19.33 running Claude-Clash/clash-verge.js.
     @Test func acceptsTheShippedTemplate() throws {
         let rules = try #require(try fixture("template-rules")["rules"] as? [[String: Any]])
         #expect(verdict(rules) == .pinned)
@@ -101,17 +101,13 @@ import Testing
         #expect(leadsToDirect("GLOBAL", proxies: proxies) && !leadsToDirect(group, proxies: proxies))
     }
 
-    /// The template files, the fixture and the built-in list must not drift apart.
-    @Test func templatesCoverEveryDefaultDomain() throws {
+    /// The Clash script and the built-in list must not drift apart.
+    @Test func clashScriptCoversEveryDefaultDomain() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let script = try String(contentsOf: root.appendingPathComponent("clash/claude-guard-script.js"), encoding: .utf8)
-        let yaml = try String(contentsOf: root.appendingPathComponent("clash/claude-guard-override.yaml"), encoding: .utf8)
-        for domain in defaultProtectedDomains {
-            #expect(script.contains("\"\(domain)\","))
-            #expect(yaml.contains("- DOMAIN-SUFFIX,\(domain),\(group)"))
-            #expect(yaml.contains("(DOMAIN-SUFFIX,\(domain))),REJECT"))
-            #expect(yaml.contains("'+.\(domain)':"))
-        }
+        let script = try String(contentsOf: root.appendingPathComponent("Claude-Clash/clash-verge.js"), encoding: .utf8)
+        let list = try #require(script.components(separatedBy: "var CLAUDE_DOMAINS = [").last?.components(separatedBy: "]").first)
+        let domains = list.components(separatedBy: "\"").enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
+        #expect(domains == defaultProtectedDomains)
     }
 
     @Test func quicFallthrough() {

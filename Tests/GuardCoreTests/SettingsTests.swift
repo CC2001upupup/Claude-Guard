@@ -75,5 +75,8 @@ import Testing
     @Test func protectedHosts() {
         #expect(isProtectedHost("API.Claudemcpclient.com.", domains: defaultProtectedDomains))
         #expect(!isProtectedHost("notclaude.ai", domains: defaultProtectedDomains))
+        for host in ["claude.app", "www.claude.dev", "clau.de"] {
+            #expect(isProtectedHost(host, domains: defaultProtectedDomains))
+        }
     }
 }

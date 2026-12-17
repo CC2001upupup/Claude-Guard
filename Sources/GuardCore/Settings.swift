@@ -4,7 +4,8 @@ import Foundation
 /// attribution and browser detection all read `Settings.protectedDomains`.
 let defaultProtectedDomains = [
     "claude.ai", "claude.com", "anthropic.com", "anthropic.ai",
-    "claudeusercontent.com", "claudemcpcontent.com", "claudemcpclient.com"
+    "claudeusercontent.com", "claudemcpcontent.com", "claudemcpclient.com",
+    "claude.app", "claude.dev", "clau.de"
 ]
 
 func isProtectedHost(_ host: String, domains: [String]) -> Bool {

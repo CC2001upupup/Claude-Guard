@@ -45,7 +45,7 @@
    "smux": false,
    "tfo": false,
    "type": "Selector",
-   "udp": true,
+   "udp": false,
    "uot": false,
    "xudp": false
   },
