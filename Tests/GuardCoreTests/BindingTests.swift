@@ -192,7 +192,10 @@ import Testing
             let listeners = try #require(kernelListeners(), "The sysctl layout changed; Guard falls back to netstat")
             #expect(listeners.filter { $0.port == port } == [TCPListener(port: port, address: address, pid: getpid())])
             #expect(ownsListener(port: port, corePID: getpid()) == expected)
-            #expect(ownsListener(port: port, corePID: getpid(), kernel: { nil }) == expected)
+            let table = listenerTable()
+            let rows = table?.split(separator: "\n").filter { $0.hasPrefix("Proto") || $0.contains(".\(port) ") } ?? []
+            #expect(ownsListener(port: port, corePID: getpid(), kernel: { nil }, netstat: { table }) == expected,
+                    "netstat rows: \(rows.joined(separator: " | "))")
         }
     }
 }

@@ -51,6 +51,22 @@ import Testing
         #expect(!ownsListener(listing.replacingOccurrences(of: "127.0.0.1", with: "*"), port: 17897, corePID: 123))
     }
 
+    @Test func listenerOwnershipFollowsTheHeader() {
+        let classic = """
+        Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)      rhiwat  shiwat    pid   epid state  options
+        tcp4       0      0  127.0.0.1.17897        *.*                    LISTEN       131072  131072    123      0 0x0100 0x00000006
+        """
+        #expect(ownsListener(classic, port: 17897, corePID: 123))
+        #expect(!ownsListener(classic, port: 17897, corePID: 131072))
+        let named = """
+        Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)      rxbytes      txbytes  rhiwat  shiwat    process:pid   state  options
+        tcp4       0      0  127.0.0.1.17897        *.*                    LISTEN             0            0  131072  131072    mihomo:123  0 0x0100
+        """
+        #expect(ownsListener(named, port: 17897, corePID: 123))
+        #expect(!ownsListener(named, port: 17897, corePID: 0))
+        #expect(!ownsListener(named.replacingOccurrences(of: "127.0.0.1", with: "*"), port: 17897, corePID: 123))
+    }
+
     @Test func listenerTableIsReadOnlyWhenNeeded() throws {
         let core = try #require(CoreIdentity(pid: getpid())), other = try #require(CoreIdentity(pid: getppid()))
         var reads = 0

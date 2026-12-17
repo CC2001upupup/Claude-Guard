@@ -5,13 +5,27 @@ import Foundation
 // In service mode the core runs as root, so lsof may hide its descriptors.
 
 /// Parses `netstat -anv`. The port must be bound once, on loopback, by the core.
+/// The pid column moves between macOS releases (newer ones also print it as
+/// `process:pid`), so its position is read from the header when there is one.
 func ownsListener(_ listing: String, port: Int, corePID: pid_t) -> Bool {
+    var pidColumn = 10
     var found = false
     for row in listing.split(separator: "\n") {
-        let fields = row.split(whereSeparator: { $0.isWhitespace })
-        guard fields.count > 10, ["tcp4", "tcp46"].contains(fields[0]), fields[5] == "LISTEN" else { continue }
+        let fields = row.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if fields.first == "Proto" {
+            // "Local Address" and "Foreign Address" are one column each in the rows.
+            var header: [String] = []
+            for field in fields {
+                if field == "Address", let last = header.last, ["Local", "Foreign"].contains(last) { continue }
+                header.append(field)
+            }
+            if let index = header.firstIndex(where: { $0 == "pid" || $0.hasSuffix(":pid") }) { pidColumn = index }
+            continue
+        }
+        guard fields.count > max(pidColumn, 5), ["tcp4", "tcp46"].contains(fields[0]), fields[5] == "LISTEN" else { continue }
         guard fields[3].hasSuffix(".\(port)") else { continue }
-        guard fields[3] == "127.0.0.1.\(port)", Int32(fields[10]) == corePID, !found else { return false }
+        let owner = fields[pidColumn].split(separator: ":").last.flatMap { Int32($0) }
+        guard fields[3] == "127.0.0.1.\(port)", owner == corePID, !found else { return false }
         found = true
     }
     return found
