@@ -119,7 +119,7 @@ Desktop 内置组件按宿主管理。卸载独立 CLI 时只用匹配其安装�
 首次加载、已选节点被移除或保存的选择失效时停在 REJECT，等用户手动选择。不要在主节点失效时自动切换到其他出口。显式保留用户选择的 REJECT。确认选定节点确实属于白名单。
 7. 普通系统代理使用本机实际的 mixed-port。
 Claude 专用入口优先用空闲的 127.0.0.1:17897，类型 mixed，
-名称 claude-pinned-local，省略 proxy 和 rule 覆盖项，按下方前三条规则绑定专用组，
+名称 claude-pinned-local，设置 proxy: CLAUDE_PROXY_OR_BLOCK 直接绑定专用组，不设置 rule，
 udp 为 false。检查是否被其他进程占用。若换端口，
 Clash、Claude Code 和 Guard 三处必须同步。不要对局域网开放专用入口。
 
@@ -133,13 +133,11 @@ Clash、Claude Code 和 Guard 三处必须同步。不要对局域网开放专�
 核对系统 DNS 与 Mihomo 的 DNS 接管以及必要的域名识别，
 检查路由排除、代理例外、PAC、浏览器安全 DNS、WebRTC、QUIC 和 IPv6 是否存在绕行路径。
 涉及全机 IPv6、UDP、STUN 或防火墙策略的变更需先说明影响，优先把限制限定到 Claude。
-10. 最终规则必须以以下三条入口规则开头，随后是十条域名规则。
-Guard 用发往本机临时回环端口的 CONNECT 核对入口，预期在内核命中 REJECT-DROP。
+10. 最终规则必须以以下十条域名规则开头。它们约束从系统代理和 TUN 进入的 Desktop 与浏览器流量，
+仅在规则模式下有效。专用入口直接绑定专用组，不经过规则表。旧模板留下的 IN-NAME,claude-pinned-local 规则应删除。
+Guard 不主动探测入口，只在客户端自己的连接中核对绑定。
 每个受保护域名及其子域名都要优先命中专用组。前置不透明规则可能使核验失败。
 
-AND,((IN-NAME,claude-pinned-local),(IP-CIDR,127.0.0.1/32,no-resolve)),REJECT-DROP
-IN-NAME,claude-pinned-local,CLAUDE_PROXY_OR_BLOCK
-IN-NAME,claude-pinned-local,REJECT
 DOMAIN-SUFFIX,claude.ai,CLAUDE_PROXY_OR_BLOCK
 DOMAIN-SUFFIX,claude.com,CLAUDE_PROXY_OR_BLOCK
 DOMAIN-SUFFIX,anthropic.com,CLAUDE_PROXY_OR_BLOCK
@@ -188,16 +186,18 @@ ALL_PROXY 与小写版本可供支持 SOCKS 的子进程使用。NO_PROXY 仅保
 新装时将 Guard 的 settings.example.json 复制为本机 settings.json。已有配置时逐项合并，
 policy=tun、socketPath=auto、connectivity.enabled=false，
 pinnedProxy 的 port、group、allowedNodes 和 allowedNodeTypes 与实际配置逐项对应，
-VLESS 节点写 ["Vless"]。首次使用先把 action.mode 设为 alert-only，只通知不退出，
-观察无误报后由我决定是否启用 enforce。先核对旧版本和安装目录。
+VLESS 节点写 ["Vless"]。action.mode 默认为 enforce，保护失效或持续无法核验时会退出 Claude。
+安装前提醒我保存工作。只有我明确要求时才改为 alert-only。先核对旧版本和安装目录。
 已有 Guard（含 1.2.0）时，先同步新版 Clash 脚本。升级默认读取 ~/Library/Application Support/ClaudeProxyGuard/settings.json。
-缺少 action.mode 时补为 alert-only，已有明确模式会保留。核对已安装配置和预检显示的模式及 CLI 开关。
+缺少 action.mode 时补为 enforce，已有明确模式会保留。核对已安装配置和预检显示的模式及 CLI 开关。
 执行 ./安装.command --upgrade --check 预检，通过后去掉 --check 升级，原设置和日志会保留。
 禁止盲目卸载、覆盖或同时启动两份正式服务。
 17. 新装前运行 ./安装.command --check，核实 TUN、分流规则、监听进程和真实选中节点，
-确认 protected、pinnedCheck=ok、listenerCheck=verified 且无告警后，运行 ./安装.command 完成安装。
-用 ./查看状态.command 检查 protected、pinnedCheck=ok、listenerCheck=verified、pinnedSelection、pinnedPort、actionMode 与 tun。
-节点离线或选中 REJECT 且策略有效时，protected-offline 表示保留进程等待。
+预检通过且无告警后，运行 ./安装.command 完成安装。还没有连接用过专用入口时，预检会显示待连接核验并放行，
+这只说明静态配置和端口归属通过，不能报告为已保护。
+用 ./查看状态.command 检查 pinnedPortStatus、systemPathStatus、browserStatus、actionPolicy、pinnedSelection 与 tun。
+listenerCheck=verified 表示最近一次观察到的连接绑定正确，awaiting-connection 表示待连接核验。
+节点离线或选中 REJECT，且此前核验过入口时，protected-offline 表示保留进程等待。
 核验不完整时保留 Guard 的复查与退出逻辑。不能因校园网波动就禁用安全检查，
 也不能把 Offline 字样当作禁止直连的证明。
 

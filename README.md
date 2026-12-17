@@ -24,6 +24,6 @@
 
 ## 使用范围
 
-Clash 负责按规则转发或拒绝连接，Claude Code 沙箱约束其覆盖的本地命令，Guard 默认仅提醒。启用 `enforce` 后，保护失效或持续无法核验时会退出 Claude Desktop 和 Claude Code。浏览器始终只提醒。独立的 Chrome、MATLAB、远端 SSH 主机和部分 MCP 工具有各自的网络路径。Guard 的检查存在时间差，不能提供系统级的零泄漏保证。
+Clash 负责按规则转发或拒绝连接，Claude Code 沙箱约束其覆盖的本地命令，Guard 默认在保护失效或持续无法核验时退出 Claude Desktop 和 Claude Code，可改为仅提醒。浏览器始终只提醒。专用入口直接绑定专用组，Clash 切到直连或全局模式时，使用该入口的 Claude Code 仍走专用组。Desktop 和浏览器不经过该入口，此时可能直连，直到 Guard 退出 Desktop 或你关闭网页。独立的 Chrome、MATLAB、远端 SSH 主机和部分 MCP 工具有各自的网络路径。Guard 的检查存在时间差，不能提供系统级的零泄漏保证。
 
 个人节点名、订阅、真实配置和备份应只保存在本机。仓库提供的脚本默认节点名单为空，首次配置前专用组只能选择 `REJECT`。
