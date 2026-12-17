@@ -14,5 +14,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: swift build -c release
       - run: swift test
+      - run: node --test Claude-Clash/test/rules.test.cjs
       - name: Check shell scripts
         run: for file in lib/common.zsh *.command; do zsh -n "$file"; done
