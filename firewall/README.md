@@ -60,3 +60,7 @@ sudo zsh Tests/Firewall/p2-0.zsh en1 <测试机 IPv4> <测试机 IPv6> <端口>
 同日的 IPv6 测试也全部通过，目标是一个公共镜像站的 443 端口，多测了一项不绑定网卡、按系统路由走的 curl。PF 记录拦截 6 个包。装载前，这个 curl 在 Clash 开着 TUN、`ipv6: false` 时直接从 en1 连通，证明 Clash 关闭 IPv6 不会阻止系统直连 IPv6。
 
 除 IPv4 测过两次外，每项只测了一次。Desktop、浏览器、Tailscale 并存、睡眠唤醒、规则重载和重启尚未测试。
+
+**2026-12-17，真正的 Claude 网段，Clash 正常，5 分钟。** 经代理访问 `claude.ai` 和 `api.anthropic.com`、其他网站的 IPv6 直连，在装载前后都正常。拦截计数为 0。
+
+故障测试用 `sudo zsh Tests/Firewall/p2-1-fault.zsh en1`，需要先退出 Claude，再按提示切换 Clash。尚未运行。
