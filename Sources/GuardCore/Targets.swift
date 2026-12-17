@@ -96,8 +96,8 @@ struct RunningTargets {
 
     var summary: String {
         var parts: [String] = []
-        if !desktop.isEmpty { parts.append("Claude Desktop") }
-        if !cli.isEmpty { parts.append("\(cli.count) 个 Claude Code 进程") }
-        return parts.joined(separator: "和 ")
+        if !desktop.isEmpty { parts.append(" Claude Desktop ") }
+        if !cli.isEmpty { parts.append(" \(cli.count) 个 Claude Code 进程") }
+        return parts.joined(separator: "和")
     }
 }
