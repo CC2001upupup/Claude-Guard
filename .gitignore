@@ -1,4 +1,10 @@
 /settings.json
+*.local.js
+*.local.json
+*.local.yaml
+*.local.yml
+/.private/
+/Claude-Clash/settings.json
 /bin/
 /.build/
 /Backups/

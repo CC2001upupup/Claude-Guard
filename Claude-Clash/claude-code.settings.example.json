@@ -1,0 +1,27 @@
+{
+  "env": {
+    "HTTP_PROXY": "http://127.0.0.1:17897",
+    "HTTPS_PROXY": "http://127.0.0.1:17897",
+    "http_proxy": "http://127.0.0.1:17897",
+    "https_proxy": "http://127.0.0.1:17897",
+    "ALL_PROXY": "socks5h://127.0.0.1:17897",
+    "all_proxy": "socks5h://127.0.0.1:17897",
+    "NO_PROXY": "localhost,127.0.0.1,::1",
+    "no_proxy": "localhost,127.0.0.1,::1",
+    "CLAUDE_CODE_PINNED_PROXY": "1"
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
+    "excludedCommands": [],
+    "enableWeakerNetworkIsolation": false,
+    "network": {
+      "httpProxyPort": 17897,
+      "socksProxyPort": 17897,
+      "allowLocalBinding": false,
+      "allowAllUnixSockets": false
+    }
+  }
+}
