@@ -1,0 +1,354 @@
+{
+ "rules": [
+  {
+   "index": 0,
+   "type": "IPCIDR",
+   "payload": "127.0.0.0/8",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 1,
+   "type": "IPCIDR",
+   "payload": "10.0.0.0/8",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 2,
+   "type": "IPCIDR",
+   "payload": "172.16.0.0/12",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 3,
+   "type": "IPCIDR",
+   "payload": "192.168.0.0/16",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 4,
+   "type": "IPCIDR",
+   "payload": "169.254.0.0/16",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 5,
+   "type": "AND",
+   "payload": "((Network,udp) && (DstPort,443) && (DomainSuffix,claude.ai))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 6,
+   "type": "AND",
+   "payload": "((Network,udp) && (DstPort,443) && (DomainSuffix,claude.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 7,
+   "type": "AND",
+   "payload": "((Network,udp) && (DstPort,443) && (DomainSuffix,anthropic.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 8,
+   "type": "AND",
+   "payload": "((Network,udp) && (DstPort,443) && (DomainSuffix,anthropic.ai))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 9,
+   "type": "AND",
+   "payload": "((Network,udp) && (DstPort,443) && (DomainSuffix,claudeusercontent.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 10,
+   "type": "AND",
+   "payload": "((Network,udp) && (DstPort,443) && (DomainSuffix,claudemcpcontent.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 11,
+   "type": "AND",
+   "payload": "((Network,udp) && (DstPort,443) && (DomainSuffix,claudemcpclient.com))",
+   "proxy": "REJECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 12,
+   "type": "ProcessPathRegex",
+   "payload": "^/Applications/Claude\\.app/",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 13,
+   "type": "ProcessPathRegex",
+   "payload": "/\\.local/share/claude/versions/",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 14,
+   "type": "ProcessPathRegex",
+   "payload": "/\\.local/bin/claude$",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 15,
+   "type": "ProcessPathRegex",
+   "payload": "^/(opt/homebrew|usr/local)/(bin/claude$|Caskroom/claude-code)",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 16,
+   "type": "ProcessPathRegex",
+   "payload": "/Library/Application Support/Claude/claude-code",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 17,
+   "type": "DomainSuffix",
+   "payload": "claude.ai",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 18,
+   "type": "DomainSuffix",
+   "payload": "claude.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 19,
+   "type": "DomainSuffix",
+   "payload": "anthropic.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 20,
+   "type": "DomainSuffix",
+   "payload": "anthropic.ai",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 21,
+   "type": "DomainSuffix",
+   "payload": "claudeusercontent.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 22,
+   "type": "DomainSuffix",
+   "payload": "claudemcpcontent.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 23,
+   "type": "DomainSuffix",
+   "payload": "claudemcpclient.com",
+   "proxy": "CLAUDE_PROXY_OR_BLOCK",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 24,
+   "type": "DomainSuffix",
+   "payload": "example.com",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 25,
+   "type": "ProcessName",
+   "payload": "WeChat",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 26,
+   "type": "OR",
+   "payload": "((Network,udp) || (AND,((Domain,a.example) && (DstPort,80/8000-9000))))",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 27,
+   "type": "NOT",
+   "payload": "(!(DomainSuffix,claude.ai))",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 28,
+   "type": "SubRules",
+   "payload": "(NETWORK,tcp)",
+   "proxy": "sub1",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 29,
+   "type": "DomainRegex",
+   "payload": "^a(b|c).*com$",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 30,
+   "type": "DomainWildcard",
+   "payload": "*.foo.com",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 31,
+   "type": "ProcessPathWildcard",
+   "payload": "/usr/*/wget",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 32,
+   "type": "DomainSuffix",
+   "payload": "x.com",
+   "proxy": "PASS",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 33,
+   "type": "IPCIDR",
+   "payload": "fc00::/7",
+   "proxy": "DIRECT",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  },
+  {
+   "index": 34,
+   "type": "Match",
+   "payload": "",
+   "proxy": "PROXY",
+   "size": -1,
+   "extra": {
+    "disabled": false
+   }
+  }
+ ]
+}

@@ -3,9 +3,31 @@ GUARD_DIRECTORY="$HOME/Library/Application Support/ClaudeProxyGuard"
 GUARD_AGENT="$HOME/Library/LaunchAgents/$GUARD_LABEL.plist"
 GUARD_DOMAIN="gui/$(/usr/bin/id -u)"
 
+# 停用安装：把整个安装目录和启动项移到带日期的文件夹，不直接删除任何文件。
+guard_retire_installation() {
+    local base retired suffix=0
+    base="${GUARD_DIRECTORY}-已停用-$(/bin/date +%Y%m%d-%H%M%S)"
+    retired="$base"
+    while [[ -e "$retired" || -L "$retired" ]]; do
+        suffix=$((suffix + 1))
+        retired="$base-$suffix"
+    done
+    if [[ -d "$GUARD_DIRECTORY" && ! -L "$GUARD_DIRECTORY" ]]; then
+        /bin/mv "$GUARD_DIRECTORY" "$retired" || return 1
+    else
+        /bin/mkdir -m 700 "$retired" || return 1
+    fi
+    if [[ -f "$GUARD_AGENT" && ! -L "$GUARD_AGENT" ]]; then
+        /bin/mv "$GUARD_AGENT" "$retired/" || return 1
+    fi
+    print -r -- "$retired"
+}
+
 guard_build() {
-    local project="$1" output="$2" built_version
-    /usr/bin/xcrun swiftc -O "$project/src/ClaudeProxyGuard.swift" -o "$output" || return 1
+    local project="$1" output="$2" build_directory="${2:h}/build" built_version
+    /usr/bin/xcrun swift build -c release --package-path "$project" --scratch-path "$build_directory" \
+        --product claude-proxy-guard || return 1
+    /bin/cp "$build_directory/release/claude-proxy-guard" "$output" || return 1
     /usr/bin/codesign --force --sign - --identifier "$GUARD_LABEL" "$output" || return 1
     /usr/bin/codesign --verify --strict "$output" || return 1
     built_version=$("$output" --version) || return 1
@@ -14,6 +36,36 @@ guard_build() {
         return 1
     }
     "$output" --self-test || return 1
+}
+
+# 用新程序对实时代理状态做一次只读检查。
+guard_require_protected() {
+    local binary="$1" settings="$2" report="$3" decision pin detail
+    "$binary" --config "$settings" --status > "$report" || return 1
+    decision=$(/usr/bin/plutil -extract decision raw -o - "$report") || return 1
+    pin=$(/usr/bin/plutil -extract pinnedCheck raw -o - "$report" 2>/dev/null) || pin=''
+    [[ "$decision" == protected && "$pin" == ok ]] && return 0
+    detail=$(/usr/bin/plutil -extract verificationDetail raw -o - "$report" 2>/dev/null) || detail=''
+    print -u2 -r -- "当前检查未通过：$(/usr/bin/plutil -extract explanation raw -o - "$report")（$decision${pin:+，$pin}${detail:+，$detail}）"
+    print -u2 '请检查 Clash Verge 的规则模式、TUN、专用入口、策略组、节点名称和分流规则。'
+    return 1
+}
+
+guard_is_running() {
+    /bin/launchctl print "$GUARD_DOMAIN/$GUARD_LABEL" 2>/dev/null | /usr/bin/grep 'state = running' >/dev/null
+}
+
+guard_wait_running() {
+    local attempt
+    for attempt in {1..$1}; do
+        if guard_is_running; then
+            # 启动后立即崩溃的程序也会短暂显示 running，稍等再确认一次。
+            /bin/sleep 2
+            guard_is_running && return 0
+        fi
+        /bin/sleep 1
+    done
+    return 1
 }
 
 guard_write_agent() {
