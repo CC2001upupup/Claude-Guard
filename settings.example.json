@@ -16,7 +16,7 @@
     "allowDialerProxy": false
   },
   "action": {
-    "mode": "alert-only",
+    "mode": "enforce",
     "countdownSeconds": 10,
     "notifications": true,
     "reminderSeconds": 60,

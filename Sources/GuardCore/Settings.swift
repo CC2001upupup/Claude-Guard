@@ -75,7 +75,7 @@ let supportedNodeTypes: Set<String> = [
     "Tuic", "WireGuard", "AnyTLS", "Snell", "Ssh", "Mieru"
 ]
 
-struct PinnedProxy: Codable {
+struct PinnedProxy: Codable, Equatable {
     var port: Int
     var group: String
     var allowedNodes: [String]
@@ -160,13 +160,14 @@ struct Thresholds: Codable, Equatable {
 enum ActionMode: String, Codable { case enforce, alertOnly = "alert-only" }
 
 struct ActionSettings: Codable {
-    var mode: ActionMode = .alertOnly
+    /// A file without this key, such as one from 1.2.0, keeps quitting Claude.
+    var mode: ActionMode = .enforce
     var countdownSeconds = 10.0
     var notifications = true
     var reminderSeconds = 60.0
     var cliKillGraceSeconds = 3.0
 
-    init(mode: ActionMode = .alertOnly) { self.mode = mode }
+    init(mode: ActionMode = .enforce) { self.mode = mode }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         mode = try c.decodeIfPresent(ActionMode.self, forKey: .mode) ?? mode
