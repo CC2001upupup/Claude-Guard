@@ -1,7 +1,7 @@
 #!/bin/zsh
 # P2-0：实测本机 PF 能否拦住从物理网卡发出的流量。只拦给出的测试地址。
 # 用法：sudo zsh Tests/Firewall/p2-0.zsh <网卡> <IPv4 或 -> <IPv6 或 -> <TCP 端口>
-# 测试地址须由你控制，端口上要有 HTTP 服务。不要用 Claude 或代理节点的地址。
+# 测试地址须由你控制，端口上要有 TCP 服务，例如 SSH。不要用 Claude 或代理节点的地址。
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin LC_ALL=C
 (( EUID == 0 && $# == 4 )) && [[ -n "${SUDO_USER:-}" ]] || { /usr/bin/sed -n '2,4p' "$0"; exit 1; }
@@ -20,10 +20,13 @@ cleanup() {
     [[ -z "$capture" ]] || kill "$capture" 2>/dev/null || true
     for job in $held; do kill "$job" 2>/dev/null || true; done
     "$tool" off || print -u2 "撤销失败，请手动运行：sudo \"$tool\" off"
-    [[ -z "$watchdog" ]] || kill "$watchdog" 2>/dev/null || true
+    if [[ -n "$watchdog" ]]; then
+        local timer=$(pgrep -P "$watchdog")
+        kill "$watchdog" ${=timer} 2>/dev/null || true
+    fi
     rm -rf "$work"
     [[ ! -e "$results" ]] || chown "$SUDO_USER" "$results"
-    return $code
+    exit $code
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
@@ -38,7 +41,7 @@ sent() {
     kill -0 "$capture" 2>/dev/null || { print -u2 '抓包没有启动。'; cat "$work/capture.err" >&2; exit 1; }
     "$@" > "$work/output" 2>&1 < /dev/null || true
     sleep 1
-    kill -INT "$capture"; wait "$capture" 2>/dev/null || true; capture=''
+    kill -TERM "$capture"; wait "$capture" 2>/dev/null || true; capture=''
     wc -l < "$work/capture" | tr -d ' '
 }
 url() { [[ "$1" == *:* ]] && print -r -- "http://[$1]:$port/" || print -r -- "http://$1:$port/"; }
@@ -107,5 +110,6 @@ failed=0; unknown=0
         print -r -- "$key | ${before[$key]} | ${during[$key]} | ${after[$key]} | $verdict"
     done
     print '未包含：Desktop、浏览器、Tailscale 并存、睡眠唤醒、重启。需另行实测。'
-} | tee "$results"
+} > "$results"
+cat "$results"
 (( !failed && !unknown ))
