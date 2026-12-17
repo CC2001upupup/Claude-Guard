@@ -1,5 +1,7 @@
 # Claude-Guard
 
+> [返回 Claude-Protect](README.md) · [配套 Clash 规则](Claude-Clash/README.md) · [完整配置提示词](Claude-Clash/prompts/full.md)
+
 macOS 上的 Claude 代理守护程序，适用于 Clash Verge Rev / Mihomo。当前版本为 **2.0.0**。
 
 它分两层工作：
@@ -27,32 +29,11 @@ macOS 上的 Claude 代理守护程序，适用于 Clash Verge Rev / Mihomo。�
 - macOS 12 或更新版本（Intel 需要 macOS 14），并安装 Xcode Command Line Tools。程序在本机编译和签名。
 - Clash Verge Rev 使用规则模式，开启 TUN 和自动路由。
 
-## 第一步：应用 Clash 模板
+## 第一步：配置 Clash
 
-Clash Verge Rev 请使用 [`clash/claude-guard-script.js`](clash/claude-guard-script.js)：
+按 [Clash 规则说明](Claude-Clash/README.md) 使用 [`Claude-Clash/clash-verge.js`](Claude-Clash/clash-verge.js)。它会新增 `CLAUDE_PROXY_OR_BLOCK` 策略组、专用入口、分流规则和 DNS 设置，并保留订阅原有的规则。
 
-1. 复制文件全文，把 `NODES` 改成你的实际节点名称。
-2. 在「订阅」页右键「全局扩展脚本」，选择编辑文件，粘贴并保存。已有自己的脚本时，把 `claudeGuard(config)` 合并进去，并让它最后执行。
-3. 在「设置」的 TUN 选项中确认已开启 TUN、自动路由、严格路由，DNS 劫持为 `any:53`。这些选项由图形界面控制，脚本写入的值会被覆盖，所以模板没有设置它们。
-4. 在「代理」页确认出现 `CLAUDE_PROXY_OR_BLOCK`，并选中你的节点。
-
-脚本会加入以下内容，不删除订阅原有的规则：
-
-| 内容 | 作用 |
-| --- | --- |
-| 监听 `127.0.0.1:17897` | 专用入口，流量不经过规则，直接进入专用组 |
-| `CLAUDE_PROXY_OR_BLOCK` 策略组 | 只含指定节点和 `REJECT`；节点名都对不上时只剩 `REJECT` |
-| 局域网直连规则 | 让 Claude 仍能访问本地 MCP 等服务 |
-| 拦截 Claude 域名的 UDP 443 | 禁用 QUIC。节点不支持 UDP 时，Mihomo 会跳过专用组继续匹配后面的规则，可能造成直连 |
-| 进程路径规则 | Claude Desktop、辅助进程和 Claude Code 的全部流量进入专用组 |
-| 域名规则 | 覆盖浏览器，以及未识别出进程的连接 |
-| DNS | 使用 fake-ip，Claude 域名经专用组查询，避免 DNS 泄漏 |
-
-模板在 Mihomo 1.19.33 上校验通过。
-
-> 请不要把 YAML 模板粘贴到新版 Verge 的「扩展配置」。它会整体替换列表，覆盖订阅的策略组和规则，也不再支持 `prepend-rules`。[`clash/claude-guard-override.yaml`](clash/claude-guard-override.yaml) 供直接维护 Mihomo 配置的用户手动合并。
-
-通过 npm 安装的 Claude Code 以 `node` 进程运行。模板没有为 `node` 添加进程规则，以免影响其他 Node 程序；它访问 Claude 域名的流量仍由域名规则保护。
+脚本加载后，`CLAUDE_PROXY_OR_BLOCK` 会出现在 Clash Verge 的「代理」页，请在那里选中你的节点。它与原有的代理组并列，Claude 走专用组，其他程序照旧。
 
 ## 第二步：安装 Guard
 
@@ -60,7 +41,7 @@ Clash Verge Rev 请使用 [`clash/claude-guard-script.js`](clash/claude-guard-sc
 cp -n settings.example.json settings.json
 ```
 
-把 `pinnedProxy.allowedNodes` 改为与模板相同的节点名称，并删除未使用的占位符。然后运行预检，它只构建和检查，不安装，也不退出任何应用：
+把 `pinnedProxy.allowedNodes` 改为与 Clash 脚本相同的节点名称，并删除未使用的占位符。然后运行预检，它只构建和检查，不安装，也不退出任何应用：
 
 ```sh
 ./安装.command --check
@@ -88,7 +69,7 @@ cp -n settings.example.json settings.json
 - `--upgrade --check`：只检查能否升级，不做更改。
 - `--upgrade --reset-settings`：改用仓库目录中的 `settings.json`。
 
-从 1.2.0 升级时，旧的 `settings.json` 可以直接使用。
+从 1.2.0 升级时，旧的 `settings.json` 可以直接使用，但请先更新 Clash 脚本：2.0.0 默认多保护三个域名，旧规则通不过检查。
 
 ## 失效时怎么处理
 
@@ -145,7 +126,7 @@ Guard 读取 Mihomo 当前生效的规则，按先后顺序模拟匹配。每个
 | `log.maxBytes` / `log.keepFiles` | `5242880` / `3` | 单个日志大小和保留的旧日志数量 |
 | `connectivity.enabled` | `true`（示例为 `false`） | 是否主动访问公网，探测节点连通性 |
 
-默认保护的域名为 `claude.ai`、`claude.com`、`anthropic.com`、`anthropic.ai`、`claudeusercontent.com`、`claudemcpcontent.com` 和 `claudemcpclient.com`。修改列表时，请同步修改 Clash 模板中的 `DOMAINS`。
+默认保护的域名为 `claude.ai`、`claude.com`、`anthropic.com`、`anthropic.ai`、`claudeusercontent.com`、`claudemcpcontent.com`、`claudemcpclient.com`、`claude.app`、`claude.dev` 和 `clau.de`。示例配置没有写出这份列表，这样升级时能自动获得新增域名。修改列表时，请同步修改 Clash 脚本中的 `CLAUDE_DOMAINS`。
 
 ## 查看状态和日志
 
@@ -166,6 +147,7 @@ Guard 读取 Mihomo 当前生效的规则，按先后顺序模拟匹配。每个
 ```sh
 swift build -c release
 swift test
+node --test Claude-Clash/test/rules.test.cjs
 ```
 
-测试使用 Swift Testing，只安装 Command Line Tools 即可运行。`.build/release/claude-proxy-guard --config settings.json --dry-run` 会持续监测，但只输出将要执行的动作。
+Swift 测试只需 Command Line Tools，Clash 脚本测试需要 Node.js 18 或更新版本。`.build/release/claude-proxy-guard --config settings.json --dry-run` 会持续监测，但只输出将要执行的动作。
