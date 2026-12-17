@@ -50,7 +50,7 @@ enum SelfTest {
 
         check("内核进程识别", executablePath(for: getpid()).map {
             ApplicationProcessMonitor(expectedPaths: [$0]).isRunning() } == true && processOwner(getpid()) == getuid())
-        check("系统监听表可读", listenerTable() != nil)
+        check("系统监听表可读", kernelListeners() != nil || listenerTable() != nil)
         return failures == 0
     }
 }

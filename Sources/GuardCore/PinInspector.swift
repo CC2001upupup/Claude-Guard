@@ -1,61 +1,5 @@
 import Foundation
 
-// Check the listening socket without generating proxy requests or DNS lookups.
-// In service mode the core runs as root, so lsof may hide its descriptors.
-func ownsListener(_ listing: String, port: Int, corePID: pid_t) -> Bool {
-    var found = false
-    for row in listing.split(separator: "\n") {
-        let fields = row.split(whereSeparator: { $0.isWhitespace })
-        guard fields.count > 10, fields[0] == "tcp4", fields[5] == "LISTEN" else { continue }
-        guard fields[3].hasSuffix(".\(port)") else { continue }
-        guard fields[3] == "127.0.0.1.\(port)", Int32(fields[10]) == corePID, !found else { return false }
-        found = true
-    }
-    return found
-}
-
-func listenerTable() -> String? {
-    let task = Process()
-    let output = Pipe()
-    task.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
-    task.arguments = ["-anv", "-p", "tcp", "-f", "inet"]
-    task.standardOutput = output
-    task.standardError = FileHandle.nullDevice
-    do { try task.run() } catch { return nil }
-    let watchdog = DispatchWorkItem {
-        if task.isRunning { task.terminate() }
-    }
-    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2, execute: watchdog)
-    defer { watchdog.cancel() }
-    let bytes = output.fileHandleForReading.readDataToEndOfFile()
-    task.waitUntilExit()
-    guard task.terminationStatus == 0, let text = String(data: bytes, encoding: .utf8),
-          text.contains("Local Address"), text.contains("pid") else { return nil }
-    return text
-}
-
-/// Reuse ownership only inside the configured interval. The binding is checked independently.
-final class ListenerCache {
-    private var port = 0
-    private var core: CoreIdentity?
-    private var verifiedAt = -Double.infinity
-    private let table: () -> String?
-
-    init(table: @escaping () -> String? = listenerTable) { self.table = table }
-
-    /// nil means the table could not be read.
-    func owns(port: Int, core: CoreIdentity, now: Double, interval: Double, force: Bool) -> Bool? {
-        if !force, self.port == port, self.core == core, now >= verifiedAt, now - verifiedAt < interval { return true }
-        invalidate()
-        guard let table = table() else { return nil }
-        guard ownsListener(table, port: port, corePID: core.pid) else { return false }
-        (self.port, self.core, verifiedAt) = (port, core, now)
-        return true
-    }
-
-    func invalidate() { core = nil }
-}
-
 func pinnedMembers(_ pin: PinnedProxy, group: [String: Any]) -> [String]? {
     guard let type = (group["type"] as? String).flatMap(GroupType.init(rawValue:)), pin.allowedGroupTypes.contains(type),
           let names = group["all"] as? [String], let selected = group["now"] as? String,
@@ -138,14 +82,17 @@ func individualProxies(_ pin: PinnedProxy, socketPath: String, peer: CoreIdentit
 final class Inspector {
     let listeners: ListenerCache
     private let verdicts = RuleVerdictCache()
+    private var binding = BindingTracker()
 
     init(listeners: ListenerCache = ListenerCache()) { self.listeners = listeners }
 
-    func inspectPin(_ pin: PinnedProxy, settings: Settings, processes: ClaudeProcessProfile,
+    func inspectPin(_ pin: PinnedProxy, settings: Settings, processes: ClaudeProcessProfile, config: [String: Any],
                     sample: inout Snapshot, retry: Bool) -> Decision? {
         let socketPath = settings.resolvedSocketPath
         guard sample.proxyMode == "rule" else {
-            // Global mode ignores every rule, so nothing holds Claude to the group.
+            // Global mode ignores every rule, so nothing holds Claude Desktop to
+            // the group. Only the dedicated listener does not depend on the mode.
+            binding.forgetConfiguration()
             sample.verificationDetail = "/configs:mode-\(sample.proxyMode)"
             sample.directHazard = true
             return .pinRules
@@ -170,6 +117,15 @@ final class Inspector {
                                    interval: settings.thresholds.listenerRecheckSeconds, force: retry)
         if owned == nil { record(.pinUnverified, "listener-table:unavailable") }
         if owned == false { record(.pinPort, "listener:missing-or-wrong-owner") }
+        // Read before the selection; see BindingTracker.observe.
+        var connectionIssue: String?
+        let connections = readFromCore("/connections", socketPath: socketPath, peer: peer, timeout: 0.7, detail: &connectionIssue)
+            .map { connectionRows($0).compactMap { PinnedConnection(row: $0, port: pin.port) } }
+        if connections == nil { record(.pinUnverified, connectionIssue ?? "/connections:invalid-response") }
+        if connections?.contains(where: \.isDirect) == true {
+            sample.listenerCheck = .direct
+            record(.pinBinding, "listener:direct-connection", direct: true)
+        }
         let groups = readFromCore("/proxies", socketPath: socketPath, peer: peer, timeout: 0.7,
                                   detail: &sample.verificationDetail)
         var tableData = groups?["proxies"] as? [String: [String: Any]]
@@ -212,22 +168,27 @@ final class Inspector {
             case .unverifiable(let detail):
                 record(.pinUnverified, "opaque-" + detail)
             }
-            if !ListenerProbe.hasBinding(rules, group: pin.group, noticeOnlyNames: processes.noticeOnlyNames) {
-                let override = rules.first { rule in
-                    rule["type"] as? String == "InName" && rule["payload"] as? String == pinnedInboundName &&
-                    (rule["extra"] as? [String: Any])?["disabled"] as? Bool != true
+            if let connections, let selection = sample.pinnedSelection {
+                let fingerprint = ConfigurationFingerprint(
+                    mode: sample.proxyMode, config: config as NSDictionary,
+                    groupType: proxies[pin.group]?["type"] as? String ?? "",
+                    members: proxies[pin.group]?["all"] as? [String] ?? [], rulesRevision: verdicts.revision)
+                let finding = binding.observe(pin: pin, core: peer, fingerprint: fingerprint, selection: selection,
+                                              offline: sample.offlineReason != nil, connections: connections,
+                                              holdSeconds: max(30, settings.action.countdownSeconds + 10), now: Date())
+                sample.bindingDetail = finding.detail
+                sample.bindingEvidence = finding.evidence
+                if owned == true || finding.check == .direct || finding.check == .mismatch { sample.listenerCheck = finding.check }
+                switch finding.check {
+                case .direct: record(.pinBinding, finding.detail, direct: true)
+                case .mismatch: record(.pinBinding, finding.detail)
+                case .awaiting where hasLegacyInboundRules(rules):
+                    sample.listenerCheck = .mismatch
+                    record(.pinBinding, "listener:outdated-clash-script")
+                case .verified, .awaiting, .unavailable: break
                 }
-                let direct = (override?["proxy"] as? String).map(directTargets.contains) ?? false
-                sample.listenerCheck = direct ? .direct : .mismatch
-                record(.pinBinding, "listener:missing-or-displaced-inbound-rules", direct: direct)
-            } else if owned == true && !immediate {
-                sample.listenerCheck = ListenerProbe.check(port: pin.port, socketPath: socketPath, peer: peer)
-                switch sample.listenerCheck {
-                case .verified: break
-                case .direct: record(.pinBinding, "listener:direct", direct: true)
-                case .mismatch: record(.pinBinding, "listener:wrong-route")
-                case .unverified: record(.pinUnverified, "listener:probe-inconclusive")
-                }
+            } else {
+                binding.forgetConfiguration()
             }
         } else {
             record(.pinUnverified, ruleIssue ?? "/rules:invalid-response")
@@ -241,12 +202,13 @@ final class Inspector {
                       checkPin: Bool = true, retry: Bool = false) -> Snapshot {
         var coreIdentity: CoreIdentity?
         var detail: String?
+        var refused = false
         guard running, let config = readControl("/configs", socketPath: settings.resolvedSocketPath, detail: &detail,
                                               timeout: retry ? 1.6 : 0.7, recordPeer: {
             coreIdentity = CoreIdentity(pid: $0)
-        }) else {
+        }, recordRefusal: { refused = true }) else {
             return Snapshot(clashRunning: running, coreAvailable: false, directMode: false, systemProxy: false, tun: false,
-                            coreIdentity: coreIdentity, verificationDetail: detail)
+                            coreIdentity: coreIdentity, verificationDetail: detail, controllerRefused: refused)
         }
         guard let mode = config["mode"] as? String, !mode.isEmpty else {
             return Snapshot(clashRunning: true, coreAvailable: false, directMode: false, systemProxy: false, tun: false,
@@ -266,8 +228,9 @@ final class Inspector {
                         directMode: mode.lowercased() == "direct",
                         systemProxy: clashSystemProxy(config), tun: interfaceUp == true, proxy: proxyEndpoint(config),
                         proxyMode: mode.lowercased(), tunDevice: device, coreIdentity: coreIdentity)
+        if sample.directMode { binding.forgetConfiguration() }
         if checkPin, let pin = settings.pinnedProxy, !sample.directMode, settings.policy != .tun || sample.tun {
-            let issue = inspectPin(pin, settings: settings, processes: processes, sample: &sample, retry: retry)
+            let issue = inspectPin(pin, settings: settings, processes: processes, config: config, sample: &sample, retry: retry)
             sample.pinnedIssue = issue
             if issue == nil, sample.listenerCheck == .verified {
                 sample.proxy = ProxyEndpoint(scheme: "http", port: pin.port)
@@ -278,11 +241,16 @@ final class Inspector {
 
     // The runtime and --status must use the same fallback. The first snapshot is
     // discarded on a retry, so every accepted check has current, consistent data.
-    func checkedSnapshot(settings: Settings, clashRunning: Bool, processes: ClaudeProcessProfile, checkPin: Bool) -> Snapshot {
+    /// - Parameter coreExited: the kernel confirmed that the watched core is gone.
+    func checkedSnapshot(settings: Settings, clashRunning: Bool, processes: ClaudeProcessProfile, checkPin: Bool,
+                         coreExited: Bool = false) -> Snapshot {
         let first = snapshot(settings: settings, clashRunning: clashRunning, processes: processes, checkPin: checkPin)
         guard first.clashRunning, !first.directMode, !first.directHazard, !first.coreAvailable || first.pinnedIssue != nil else {
             return first
         }
+        // A dead core without a successor will not answer 200 ms later either.
+        // If the socket still accepts, a new core may be taking over: retry.
+        if coreExited && first.controllerRefused { return first }
         usleep(200_000)
         let second = snapshot(settings: settings, clashRunning: clashRunning, processes: processes, checkPin: checkPin, retry: true)
         if let issue = first.pinnedIssue, issue != .pinUnverified,

@@ -70,10 +70,12 @@ func applicationName(_ path: String) -> String {
     return component.map { String($0.dropLast(4)) } ?? (path as NSString).lastPathComponent
 }
 
+/// Mihomo encodes an empty list as null.
+func connectionRows(_ json: [String: Any]) -> [[String: Any]] { json["connections"] as? [[String: Any]] ?? [] }
+
 func readConnections(settings: Settings, claudePatterns: [String]) -> ConnectionSample? {
     guard let json = coreJSON(socketPath: settings.resolvedSocketPath, path: "/connections") else { return nil }
-    // Mihomo encodes an empty list as null.
-    let rows = json["connections"] as? [[String: Any]] ?? []
+    let rows = connectionRows(json)
     return parseConnections(rows, domains: settings.protectedDomains, claudePatterns: claudePatterns,
                             browserPatterns: settings.targets.browsers.enabled ? settings.targets.browsers.pathPatterns : [],
                             pin: settings.pinnedProxy)

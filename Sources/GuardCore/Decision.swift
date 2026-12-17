@@ -24,9 +24,14 @@ struct Snapshot {
     var tunDevice: String? = nil
     var coreIdentity: CoreIdentity? = nil
     var pinnedIssue: Decision? = nil
-    var listenerCheck: ListenerProbe.Result = .unverified
+    var listenerCheck: ListenerCheck = .unavailable
+    /// Why `listenerCheck` has its value.
+    var bindingDetail: String? = nil
+    var bindingEvidence: BindingTracker.Evidence? = nil
     var pinnedSelection: String? = nil
     var verificationDetail: String? = nil
+    /// The controller socket is missing or refuses connections, as opposed to being slow.
+    var controllerRefused = false
     var usedIndividualLookups = false
     var offlineReason: String? = nil
     /// Claude traffic is known to be able to leave directly right now.
@@ -38,12 +43,18 @@ struct Snapshot {
         pinnedIssue == nil && pinnedSelection != nil && listenerCheck == .verified && !directHazard && warning == nil
     }
 
-    var pinnedCheck: String { pinnedIssue?.rawValue ?? (pinVerified ? "ok" : "not-verified") }
+    var pinnedCheck: String {
+        if let pinnedIssue { return pinnedIssue.rawValue }
+        if listenerCheck == .awaiting && pinnedSelection != nil { return ListenerCheck.awaiting.rawValue }
+        return pinVerified ? "ok" : "not-verified"
+    }
 }
 
 enum Decision: String {
     case healthy = "protected"
     case offline = "protected-offline"
+    /// Every static check passed; no connection has proved the listener's binding yet.
+    case awaiting = "configured-awaiting-connection"
     case clashClosed = "clash-not-running"
     case coreStopped = "proxy-core-unavailable"
     case coreChecking = "proxy-core-checking"
@@ -62,15 +73,16 @@ enum Decision: String {
 
     var shouldTerminate: Bool {
         switch self {
-        case .healthy, .offline, .connectivityChecking, .coreChecking, .pinChecking: return false
+        case .healthy, .offline, .awaiting, .connectivityChecking, .coreChecking, .pinChecking: return false
         default: return true
         }
     }
 
-    /// Hazards in which traffic may already be bypassing the proxy: no countdown.
+    /// No countdown: traffic may already be bypassing the proxy, or the state has
+    /// stayed unknown for the whole recheck window, which was the grace period.
     var isImmediate: Bool {
         switch self {
-        case .clashClosed, .direct, .tunOff, .allOff, .coreStopped: return true
+        case .clashClosed, .direct, .tunOff, .allOff, .coreStopped, .pinUnverified: return true
         default: return false
         }
     }
@@ -80,10 +92,11 @@ enum Decision: String {
 
     var explanation: String {
         switch self {
-        case .healthy: return "代理保护正常"
-        case .offline: return "专用节点离线，流量仍被锁定在专用策略组"
+        case .healthy: return "检查通过，最近一次专用入口连接已核验"
+        case .offline: return "专用节点离线或已选 REJECT，保留进程等待恢复。绑定证据来自最近一次观察"
+        case .awaiting: return "配置检查通过，专用入口待首次连接核验"
         case .clashClosed: return "Clash Verge 已退出"
-        case .coreStopped: return "Mihomo 内核不可用"
+        case .coreStopped: return "Mihomo 内核不可用，或控制接口持续无响应"
         case .coreChecking: return "Mihomo 控制接口无响应，正在复核"
         case .direct: return "Clash 处于直连模式"
         case .systemOff: return "系统代理未指向 Clash"
@@ -108,10 +121,12 @@ func decide(_ s: Snapshot, policy: Policy) -> Decision {
     if policy == .tun && s.coreAvailable && !s.tun { return .tunOff }
     if let problem = s.pinnedIssue { return problem }
     if !s.coreAvailable { return .coreStopped }
+    // Nothing proves the binding yet, so this must never read as protected.
+    let passed = s.listenerCheck == .awaiting ? Decision.awaiting : .healthy
     switch policy {
-    case .system: return s.systemProxy ? .healthy : .systemOff
-    case .either: return s.systemProxy || s.tun ? .healthy : .allOff
-    case .tun: return s.tun ? .healthy : .tunOff
+    case .system: return s.systemProxy ? passed : .systemOff
+    case .either: return s.systemProxy || s.tun ? passed : .allOff
+    case .tun: return s.tun ? passed : .tunOff
     }
 }
 
@@ -178,7 +193,7 @@ struct LocalCoreCheck {
         recheck = LocalCoreCheck(thresholds: thresholds).recheck
         guard raw == .coreStopped && policy == .tun else {
             inconclusiveSince = nil
-            baseline = raw == .healthy ? verified : nil
+            baseline = raw == .healthy || raw == .awaiting ? verified : nil
             // Connectivity is a liveness signal, never a substitute for validation.
             // Do not carry an offline result into a later unverified poll.
             if raw == .healthy, policy == .tun, sample.pinnedSelection != nil, sample.offlineReason != nil {
@@ -188,13 +203,11 @@ struct LocalCoreCheck {
         }
         guard baseline != nil else { return .coreStopped }
         switch evidence {
-        case .active:
-            inconclusiveSince = nil
-            return .coreChecking
         case .tunnelDown, .coreDown:
             baseline = nil
             return evidence == .tunnelDown ? .tunOff : .coreStopped
-        case .inconclusive:
+        case .active, .inconclusive:
+            // A live process and route do not show where a stalled core sends traffic.
             let began = inconclusiveSince ?? now
             inconclusiveSince = began
             return now - began < graceSeconds ? .coreChecking : .coreStopped

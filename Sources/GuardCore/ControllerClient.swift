@@ -21,7 +21,7 @@ struct ControllerReply {
 // GET-only controller requests. Connection inspection uses metadata/counters,
 // never message bodies, cookies, credentials, or subscription configuration.
 func controllerRequest(socketPath: String, path: String = "/configs", timeout: Double = 0.7,
-                       recordPeer: ((pid_t) -> Void)? = nil) -> ControllerReply? {
+                       recordPeer: ((pid_t) -> Void)? = nil, recordRefusal: (() -> Void)? = nil) -> ControllerReply? {
     guard path.hasPrefix("/"), !path.contains("\r"), !path.contains("\n") else { return nil }
     var address = sockaddr_un()
     let pathBytes = Array(socketPath.utf8) + [UInt8(0)]
@@ -44,6 +44,7 @@ func controllerRequest(socketPath: String, path: String = "/configs", timeout: D
         }
     }
     if connected != 0 {
+        if errno == ENOENT || errno == ECONNREFUSED { recordRefusal?() }
         guard errno == EINPROGRESS, waitForIO(fd, events: Int16(POLLOUT), deadline: deadline) else { return nil }
         var error: Int32 = 0
         var size = socklen_t(MemoryLayout.size(ofValue: error))
@@ -90,9 +91,10 @@ func coreJSON(socketPath: String, path: String) -> [String: Any]? {
 }
 // Record which local check failed, without logging controller data or credentials.
 func readControl(_ path: String, socketPath: String, detail: inout String?, timeout: Double = 0.7,
-                 recordPeer: ((pid_t) -> Void)? = nil) -> [String: Any]? {
+                 recordPeer: ((pid_t) -> Void)? = nil, recordRefusal: (() -> Void)? = nil) -> [String: Any]? {
     let started = uptimeSeconds()
-    guard let reply = controllerRequest(socketPath: socketPath, path: path, timeout: timeout, recordPeer: recordPeer) else {
+    guard let reply = controllerRequest(socketPath: socketPath, path: path, timeout: timeout,
+                                        recordPeer: recordPeer, recordRefusal: recordRefusal) else {
         let elapsed = uptimeSeconds() - started
         let reason = elapsed >= timeout - 0.01 ? "timeout" : "transport-or-framing"
         detail = "\(path):\(reason):\(Int(elapsed * 1000))ms"

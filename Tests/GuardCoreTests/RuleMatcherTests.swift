@@ -6,8 +6,7 @@ import Testing
     @Test func acceptsDomainRulesAnywhereBeforeAConflict() {
         #expect(verdict(domainRules) == .pinned)
         let unrelated = [rule("DomainSuffix", "example.com", "DIRECT"), rule("Domain", "cn.bing.com", "PROXY"),
-                         rule("DomainKeyword", "stun", "REJECT"), rule("ProcessName", "WeChat", "DIRECT"),
-                         rule("DstPort", "22/3478", "DIRECT")]
+                         rule("DomainKeyword", "stun", "REJECT"), rule("ProcessName", "WeChat", "DIRECT")]
         #expect(verdict(unrelated + domainRules) == .pinned)
         // ads1.claude.ai is a possible match.
         #expect(verdict([rule("DomainRegex", "^ads[0-9]+\\.", "DIRECT")] + domainRules).isUnverifiable)

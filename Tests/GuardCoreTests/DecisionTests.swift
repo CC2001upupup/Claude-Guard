@@ -19,12 +19,13 @@ private let baseline = VerifiedTUN(device: tunnel, core: nil, routes: ["1.1.1.1"
     }
 
     @Test func pinProblemsTerminate() {
-        for issue in [Decision.pinRules, .pinGroup, .pinPort, .pinUnverified] {
+        for issue in [Decision.pinRules, .pinGroup, .pinPort, .pinBinding] {
             var sample = healthy
             sample.pinnedIssue = issue
             #expect(decide(sample, policy: .tun) == issue && issue.shouldTerminate && !issue.isImmediate)
         }
-        for hazard in [Decision.clashClosed, .direct, .tunOff, .coreStopped] {
+        // The recheck window was already the grace period for an unknown state.
+        for hazard in [Decision.clashClosed, .direct, .tunOff, .coreStopped, .pinUnverified] {
             #expect(hazard.shouldTerminate && hazard.isImmediate)
         }
     }
@@ -49,6 +50,49 @@ private let baseline = VerifiedTUN(device: tunnel, core: nil, routes: ["1.1.1.1"
             #expect(next(unsafe, 86432) == issue)
         }
         #expect(next(healthy, 86433) == .healthy)
+    }
+
+    @Test func awaitingIsNeitherProtectedNorAFailure() {
+        var idle = healthy
+        idle.pinnedSelection = "main"
+        idle.listenerCheck = .awaiting
+        for policy in [Policy.system, .either, .tun] { #expect(decide(idle, policy: policy) == .awaiting) }
+        #expect(!Decision.awaiting.shouldTerminate && !Decision.awaiting.isImmediate && !Decision.awaiting.isRechecking)
+        #expect(idle.pinnedCheck == "awaiting-connection" && !idle.pinVerified)
+        var state = LocalCoreCheck(), planner = ActionPlanner()
+        func next(_ sample: Snapshot, _ time: Double, _ evidence: TUNEvidence = .active) -> (Decision, ActionPlanner.Step) {
+            let decision = state.decision(for: sample, policy: .tun, now: time, verified: sample.coreAvailable ? baseline : nil, evidence: evidence)
+            return (decision, planner.next(decision: decision, immediate: decision.isImmediate, verified: sample.pinVerified,
+                                           hasTargets: true, settings: ActionSettings(), now: time))
+        }
+        for time in [0.0, 60, 86400] { #expect(next(idle, time) == (.awaiting, .none)) }
+        // REJECT or an offline node before any evidence is not a confirmed block.
+        idle.offlineReason = "selector-reject"
+        #expect(next(idle, 86401) == (.awaiting, .none))
+        // Explicit problems still win.
+        var broken = idle
+        broken.tun = false
+        #expect(decide(broken, policy: .tun) == .tunOff)
+        broken = idle
+        broken.pinnedIssue = .pinRules
+        #expect(decide(broken, policy: .tun) == .pinRules)
+        // A controller that stalls while idle is unknown, and unknown ends in quitting.
+        #expect(next(missingCore, 86402) == (.coreChecking, .none))
+        #expect(next(missingCore, 86446) == (.coreChecking, .none))
+        #expect(next(missingCore, 86447) == (.coreStopped, .terminate))
+    }
+
+    @Test func unknownStateQuitsWithoutAnotherCountdown() {
+        var uncertain = healthy
+        uncertain.pinnedIssue = .pinUnverified
+        var state = LocalCoreCheck(), planner = ActionPlanner()
+        var steps: [Double: ActionPlanner.Step] = [:]
+        for time in stride(from: 0.0, through: 30, by: 10) {
+            let decision = state.decision(for: uncertain, policy: .tun, now: time, verified: baseline, evidence: .active)
+            steps[time] = planner.next(decision: decision, immediate: decision.isImmediate, verified: false, hasTargets: true,
+                                       settings: ActionSettings(), now: time)
+        }
+        #expect(steps == [0: .none, 10: .none, 20: .none, 30: .terminate])
     }
 
     @Test func pinRecheckWindow() {
@@ -101,9 +145,10 @@ private let baseline = VerifiedTUN(device: tunnel, core: nil, routes: ["1.1.1.1"
         }
         #expect(next(missingCore, 0, .inconclusive) == .coreStopped)
         #expect(next(healthy, 1, .inconclusive, verified: baseline) == .healthy)
-        for time in [2.0, 60, 3600] { #expect(next(missingCore, time, .active) == .coreChecking) }
-        #expect(next(missingCore, 3601, .inconclusive) == .coreChecking)
-        #expect(next(missingCore, 3646, .inconclusive) == .coreStopped)
+        // A live process and route do not show where a stalled core sends traffic.
+        for time in [2.0, 20, 46] { #expect(next(missingCore, time, .active) == .coreChecking) }
+        #expect(next(missingCore, 46.5, .inconclusive) == .coreChecking)
+        #expect(next(missingCore, 47, .active) == .coreStopped)
         _ = next(healthy, 3647, .inconclusive, verified: baseline)
         #expect(next(missingCore, 3648, .tunnelDown) == .tunOff)
         _ = next(healthy, 3649, .inconclusive, verified: baseline)

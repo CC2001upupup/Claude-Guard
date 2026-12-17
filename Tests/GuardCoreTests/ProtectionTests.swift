@@ -3,47 +3,6 @@ import Testing
 @testable import GuardCore
 
 @Suite struct ProtectionTests {
-    @Test func bindingRequiresAllThreeActiveRulesInOrder() throws {
-        let rules = try #require(try fixture("template-rules")["rules"] as? [[String: Any]])
-        #expect(ListenerProbe.hasBinding(rules, group: group))
-        #expect(!ListenerProbe.hasBinding(Array(rules.dropFirst()), group: group))
-        #expect(!ListenerProbe.hasBinding(rules, group: "another"))
-        let profile = ClaudeProcessProfile.make(targets: TargetSettings(), includeBrowsers: false)
-        let chrome = [rule("ProcessName", "Google Chrome Helper", "DIRECT")] + rules
-        #expect(!ListenerProbe.hasBinding(chrome, group: group))
-        #expect(ListenerProbe.hasBinding(chrome, group: group, noticeOnlyNames: profile.noticeOnlyNames))
-        let other = [rule("ProcessName", "Claude Helper", "DIRECT")] + rules
-        #expect(!ListenerProbe.hasBinding(other, group: group, noticeOnlyNames: profile.noticeOnlyNames))
-        for i in 0..<3 {
-            var changed = rules
-            changed[i]["extra"] = ["disabled": true]
-            #expect(!ListenerProbe.hasBinding(changed, group: group))
-            changed[i]["extra"] = ["disabled": false]
-            changed[i]["proxy"] = "DIRECT"
-            #expect(!ListenerProbe.hasBinding(changed, group: group))
-        }
-    }
-
-    @Test func probeRequiresItsOwnLiveConnection() {
-        let metadata = ["network": "tcp", "sourceIP": "127.0.0.1", "destinationIP": "127.0.0.1", "inboundIP": "127.0.0.1",
-                        "sourcePort": "55001", "destinationPort": "55002", "inboundPort": "17897", "inboundName": pinnedInboundName,
-                        "specialProxy": "", "specialRules": ""]
-        func evidence(_ changed: [String: String], _ chain: String = "REJECT-DROP") -> ListenerProbe.Result {
-            let row: [String: Any] = ["rule": "AND", "rulePayload": ListenerProbe.payload, "chains": [chain],
-                                      "metadata": metadata.merging(changed) { _, new in new }]
-            return ListenerProbe.evidence([row], inbound: 17897, source: 55001, destination: 55002)
-        }
-        #expect(evidence([:]) == .verified)
-        #expect(evidence(["sourcePort": "55003"]) == .unverified)
-        #expect(evidence(["destinationPort": "55003"]) == .unverified)
-        #expect(evidence(["inboundPort": "7897"]) == .unverified)
-        #expect(evidence(["specialProxy": "DIRECT"]) == .direct)
-        #expect(evidence([:], "DIRECT") == .direct)
-        #expect(evidence(["inboundName": "ordinary"]) == .mismatch)
-        #expect(evidence(["specialRules": "another"]) == .mismatch)
-        #expect(evidence(["specialProxy": "another"]) == .mismatch)
-    }
-
     @Test func selectorMustBlockWhenSelectionDisappears() {
         let pin = PinnedProxy(port: 17897, group: group, allowedNodes: ["main"])
         let old: [String: Any] = ["type": "Selector", "now": "main", "all": ["main", "REJECT"]]
@@ -132,10 +91,41 @@ import Testing
         #expect(check(["--loader", "other", script]))
         #expect(check(["run", "--preload", "other", script], runtime: "bun"))
         for args in [["--eval", script], ["-p", script], ["-pe", script], ["--test", script], ["-", script],
-                     ["--require", script, "other.js"], ["--unknown-option", script], ["other.js", script],
+                     ["--require", script, "other.js"], ["--require", "hook", "other.js", script], ["other.js", script],
                      [script + ".bak"], ["not-" + marker], ["--eval=" + script]] {
             #expect(!check(args))
         }
+        // Options that Guard does not know must not hide Claude Code.
+        for args in [["--disable-warning=ExperimentalWarning"], ["--disable-warning", "DEP0040"], ["--stack-size=4096"], ["--trace-uncaught"],
+                     ["--unhandled-rejections=strict"], ["--no-experimental-fetch"], ["--experimental-strip-types"],
+                     ["--max_old_space_size=4096"], ["--some-future-option"], ["--inspect=127.0.0.1:0", "--title", "x"]] {
+            #expect(check(args + [script, "-p", "hello"]), "\(args)")
+            #expect(!check(args + ["other.js", script]), "\(args)")
+            for mode in ["-e", "--eval", "-p", "--print", "-pe", "--test", "-", "--check", "--run"] {
+                #expect(!check(args + [mode, script]), "\(args) \(mode)")
+            }
+        }
+        for args in [["--smol"], ["--bun", "--smol", "run"], ["-b"], ["-i"], ["--cwd", "/tmp"]] {
+            #expect(check(args + [script], runtime: "bun"), "\(args)")
+            #expect(!check(args + ["-e", script], runtime: "bun") && !check(args + ["test", script], runtime: "bun"))
+        }
+    }
+
+    @Test func tcpPortsOtherThan443() {
+        func check(_ front: [[String: Any]]) -> RuleVerdict { verdict(front + domainRules, processes: noProcesses) }
+        for port in ["80", "8080", "8000-9000", "22/3478", "444-65535", "1-79"] {
+            #expect(check([rule("DstPort", port, "DIRECT")]).isMisrouted, "\(port)")
+            #expect(check([rule("DstPort", port, group)]) == .pinned)
+            #expect(check([rule("AND", "((Network,udp) && (DstPort,\(port)))", "REJECT")]) == .pinned)
+            #expect(verdict(domainRules + [rule("DstPort", port, "DIRECT")], processes: noProcesses) == .pinned)
+        }
+        guard case .misrouted("DIRECT", let detail) = check([rule("DstPort", "80", "DIRECT")]) else { Issue.record("Missing route"); return }
+        #expect(detail.contains("port=80 tcp"))
+        // Too many boundaries to simulate: say so rather than pass.
+        let many = (0..<40).map { rule("DstPort", String(10000 + 3 * $0), "DIRECT") }
+        #expect(check(many).isUnverifiable)
+        #expect(check(many + [rule("DstPort", "80", "DIRECT")]).isMisrouted)
+        #expect(verdict(domainRules + many, processes: noProcesses) == .pinned)
     }
 
     @Test func alertModeCancelsPendingEscalation() throws {

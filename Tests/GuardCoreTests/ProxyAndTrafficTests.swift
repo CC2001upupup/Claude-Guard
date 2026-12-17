@@ -55,7 +55,7 @@ import Testing
         let core = try #require(CoreIdentity(pid: getpid())), other = try #require(CoreIdentity(pid: getppid()))
         var reads = 0
         var owner = core.pid
-        let cache = ListenerCache { reads += 1; return "tcp4 0 0 127.0.0.1.17897 *.* LISTEN 0 0 1 1 \(owner) 0" }
+        let cache = ListenerCache { _, pid in reads += 1; return pid == owner }
         func owns(_ identity: CoreIdentity, _ now: Double, port: Int = 17897, force: Bool = false) -> Bool? {
             cache.owns(port: port, core: identity, now: now, interval: 10, force: force)
         }

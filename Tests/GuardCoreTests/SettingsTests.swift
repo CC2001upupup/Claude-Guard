@@ -12,12 +12,12 @@ import Testing
         let value = try settings(Self.v120)
         #expect(value.pinnedProxy?.allowedNodeTypes == ["Vless"])
         #expect(value.pinnedProxy?.allowedGroupTypes == [.selector])
-        #expect(value.action.mode == .alertOnly && value.action.countdownSeconds == 10)
+        #expect(value.action.mode == .enforce && value.action.countdownSeconds == 10)
         #expect(value.protectedDomains == defaultProtectedDomains)
         #expect(value.thresholds == Thresholds())
-        let explicit = Self.v120.replacingOccurrences(of: "\"policy\":", with: "\"action\":{\"mode\":\"enforce\"},\"policy\":")
+        let explicit = Self.v120.replacingOccurrences(of: "\"policy\":", with: "\"action\":{\"mode\":\"alert-only\"},\"policy\":")
         let updated = try Settings.parse(mergedSettings(Data(explicit.utf8)))
-        #expect(updated.action.mode == .enforce)
+        #expect(updated.action.mode == .alertOnly, "An explicit choice is kept")
         #expect(updated.thresholds.listenerRecheckSeconds == 1)
     }
 
@@ -70,7 +70,7 @@ import Testing
         let object = try #require(try JSONSerialization.jsonObject(with: merged) as? [String: Any])
         #expect(object["socketPath"] as? String == "/tmp/test.sock")
         #expect((object["connectivity"] as? [String: Any])?["enabled"] as? Bool == false)
-        #expect((object["action"] as? [String: Any])?["mode"] as? String == "alert-only")
+        #expect((object["action"] as? [String: Any])?["mode"] as? String == "enforce")
         let pin = try #require(object["pinnedProxy"] as? [String: Any])
         #expect(pin["nodeType"] as? String == "Vless" && pin["allowedNodeTypes"] == nil)
         #expect(object["protectedDomains"] == nil, "Built-in lists must stay upgradable")
@@ -80,7 +80,7 @@ import Testing
 
     @Test func exampleIsValidOncePlaceholdersAreFilled() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        _ = try Settings.load(path: root.appendingPathComponent("settings.example.json").path)
+        #expect(try Settings.load(path: root.appendingPathComponent("settings.example.json").path).action.mode == .enforce)
         let version = try String(contentsOf: root.appendingPathComponent("VERSION"), encoding: .utf8)
         #expect(version.trimmingCharacters(in: .whitespacesAndNewlines) == "Claude-Guard \(guardVersion)")
     }

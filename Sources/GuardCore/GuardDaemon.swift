@@ -47,6 +47,12 @@ final class GuardDaemon {
     private var watchedCore: CoreIdentity?
     private var coreExit: DispatchSourceProcess?
     private var refreshListener = true
+    /// Set by the kernel's exit event; consumed by the next check.
+    private var coreExited = false
+    private var routes: RouteMonitor?
+    private var lastBinding: String?
+    /// A wrong binding was seen and no correct connection has followed.
+    private var bindingIncident = false
     var configSignature: String?
     var store: SCDynamicStore?
     var observers: [NSObjectProtocol] = []
@@ -92,7 +98,7 @@ final class GuardDaemon {
         lastDecision = decision
         warnAboutBrowsers(decision, now: now)
         let step = planner.next(decision: decision, immediate: decision.isImmediate || (directHazard && decision == localDecision),
-                                verified: protectionVerified, hasTargets: !targets.isEmpty, settings: settings.action, now: now)
+                                verified: endsIncident(decision), hasTargets: !targets.isEmpty, settings: settings.action, now: now)
         switch step {
         case .none, .waiting: break
         case .warn(let seconds):
@@ -103,9 +109,19 @@ final class GuardDaemon {
             notify("\(decision.explanation)。当前为仅提醒模式，\(targets.summary)仍在运行，流量可能未受保护。")
         case .recovered:
             log("Protection recovered state=\(decision.rawValue)")
-            notify(settings.action.mode == .enforce ? "代理保护已恢复，已取消退出。" : "代理保护已恢复。")
+            let state = protectionVerified ? "检查已恢复通过" : "配置检查已恢复通过，专用入口待下次连接核验"
+            notify(state + (settings.action.mode == .enforce ? "，已取消退出。" : "。"))
         case .terminate: terminate(targets, decision: decision, now: now)
         }
+    }
+
+    /// Waiting for a connection settles any earlier failure except a wrong
+    /// binding. Otherwise someone who never uses the dedicated port would lose
+    /// the countdown for good after one incident.
+    func endsIncident(_ decision: Decision) -> Bool {
+        if decision == .pinBinding { bindingIncident = true }
+        if protectionVerified { bindingIncident = false }
+        return protectionVerified || (decision == .awaiting && !bindingIncident)
     }
 
     private func terminate(_ targets: RunningTargets, decision: Decision, now: Double) {
@@ -254,7 +270,7 @@ final class GuardDaemon {
 
     func applyDecision(_ decision: Decision) {
         if lastDecision != decision {
-            log("State=\(decision.rawValue) policy=\(settings.policy.rawValue) clashPID=\(clashMonitor.processIdentifier ?? 0)")
+            log("State=\(decision.rawValue) listener=\(lastBinding ?? "not-checked") policy=\(settings.policy.rawValue) clashPID=\(clashMonitor.processIdentifier ?? 0)")
         }
         enforce(decision)
     }
@@ -267,10 +283,15 @@ final class GuardDaemon {
         let prior = localCore.recheck
         let base = localCore.decision(for: sample, policy: settings.policy, now: now,
                                       verified: verified, evidence: evidence)
-        let safe = base == .healthy || base == .offline
+        let safe = base == .healthy || base == .offline || base == .awaiting
         currentPinVerified = base == .healthy && settings.policy == .tun && sample.pinnedSelection != nil
         protectionVerified = safe && pinChecked && sample.pinVerified
         directHazard = sample.directHazard
+        let listener = pinChecked ? sample.listenerCheck.statusName : "not-checked"
+        if listener != lastBinding {
+            lastBinding = listener
+            log("Listener binding=\(listener)\(sample.bindingDetail.map { " detail=" + $0 } ?? "")")
+        }
         if sample.usedIndividualLookups != usingIndividualLookups {
             usingIndividualLookups = sample.usedIndividualLookups
             log("Individual proxy lookup active=\(usingIndividualLookups) state=\(base.rawValue)")
@@ -283,7 +304,9 @@ final class GuardDaemon {
             }
         }
         if base == .offline && localDecision != .offline {
-            log("Offline wait reason=\(sample.offlineReason ?? "network") continuing-local-checks=true")
+            // The controller cannot show a reload that only changed the listener.
+            let seen = sample.bindingEvidence.map { timestamp($0.observedAt) } ?? "none"
+            log("Offline wait reason=\(sample.offlineReason ?? "network") continuing-local-checks=true lastBindingEvidence=\(seen)")
         }
         if let detail = sample.verificationDetail {
             let window = localCore.recheck
@@ -368,9 +391,12 @@ final class GuardDaemon {
         let baseline = localCore.baseline
         let force = refreshListener || !targets.pids.isSubset(of: knownTargetPIDs)
         refreshListener = false
+        let exited = coreExited
+        coreExited = false
         worker.async { [self] in
             if force { inspector.listeners.invalidate() }
-            var s = inspector.checkedSnapshot(settings: settings, clashRunning: running, processes: processes, checkPin: checkPin)
+            var s = inspector.checkedSnapshot(settings: settings, clashRunning: running, processes: processes, checkPin: checkPin,
+                                              coreExited: exited)
             // A stalled controller must not mask a missing dedicated listener.
             if checkPin, s.clashRunning, let pin = settings.pinnedProxy,
                !s.coreAvailable || s.pinnedIssue == .pinUnverified,
@@ -418,6 +444,7 @@ final class GuardDaemon {
             self.invalidateConnectivity()
             self.protectionVerified = false
             self.refreshListener = true
+            self.coreExited = true
             self.check()
         }
         coreExit = source
@@ -472,6 +499,9 @@ final class GuardDaemon {
                 CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             }
         }
+        let routes = RouteMonitor { [weak self] in self?.check() }
+        if !routes.start() { log("Routing socket unavailable errno=\(errno); using the timer and SCDynamicStore") }
+        self.routes = routes
         signal(SIGHUP, SIG_IGN)
         let hangup = DispatchSource.makeSignalSource(signal: SIGHUP, queue: .main)
         hangup.setEventHandler { [weak self] in self?.reload() }

@@ -21,7 +21,7 @@ struct ActionPlanner {
     /// the same failure does not buy another countdown.
     private(set) var expired = false
 
-    /// - Parameter verified: the pinned path was fully checked in this poll.
+    /// - Parameter verified: this poll's checks settle the previous incident.
     mutating func next(decision: Decision, immediate: Bool, verified: Bool, hasTargets: Bool,
                        settings: ActionSettings, now: Double) -> Step {
         if mode != settings.mode {

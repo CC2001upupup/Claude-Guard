@@ -89,6 +89,41 @@ func mergedSettings(_ data: Data) throws -> Data {
     return try JSONSerialization.data(withJSONObject: merge(original, complete), options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
 }
 
+func timestamp(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
+
+/// The dedicated port, whose listener is bound to the group in every mode.
+func pinnedPortStatus(_ s: Snapshot, pin: PinnedProxy) -> [String: Any] {
+    var status: [String: Any] = [
+        "port": pin.port, "binding": s.listenerCheck.statusName, "ownerPID": 0, "ownedByCore": false
+    ]
+    if let core = s.coreIdentity, ownsListener(port: pin.port, corePID: core.pid) == true {
+        status["ownerPID"] = Int(core.pid)
+        status["ownedByCore"] = true
+    }
+    status["detail"] = s.bindingDetail
+    if let evidence = s.bindingEvidence {
+        status["lastObservedAt"] = timestamp(evidence.observedAt)
+        status["observedSelection"] = evidence.selection
+        status["note"] = "绑定证据来自最近一次观察。若同一内核进程发生未识别的热重载，该证据可能失效"
+    } else if s.listenerCheck == .awaiting {
+        status["note"] = "仅静态配置与端口归属通过，待首条专用入口连接证实绑定。本命令只看当前连接，后台守护的观察记录在日志中"
+    }
+    return status
+}
+
+/// Desktop and browsers enter through TUN or the general port and depend on the rules.
+func systemPathStatus(_ s: Snapshot, settings: Settings) -> [String: Any] {
+    let rulesProblem = [.pinRules, .pinGroup, .pinUnverified].contains(s.pinnedIssue)
+    let checked = s.coreAvailable && !s.directMode && s.proxyMode == "rule" && s.pinnedSelection != nil
+    return [
+        "mode": s.coreAvailable ? (s.directMode ? "direct" : s.proxyMode) : "unknown",
+        "tun": s.tun, "tunDevice": s.tunDevice ?? "", "systemProxy": s.systemProxy,
+        "rules": rulesProblem ? (s.pinnedIssue == .pinUnverified ? "unknown" : "invalid") : (checked ? "static-check-passed" : "not-checked"),
+        "guarantee": "monitored-only-no-preblock",
+        "note": "Guard 只能在检测到异常后退出 Claude，检测前的流量可能已经离开。切到直连或全局模式时，Desktop 和浏览器不受专用入口保护"
+    ]
+}
+
 func statusReport(settings: Settings, configPath: String?) -> String {
     let monitor = ApplicationProcessMonitor(expectedPaths: applicationExecutablePaths(bundleID: clashID))
     let targets = RunningTargets.scan(settings.targets)
@@ -114,6 +149,7 @@ func statusReport(settings: Settings, configPath: String?) -> String {
     let connected = probe?.reachable == true || assessment?.verdict == .reachable || recentReceive
     // A standalone status sample cannot satisfy the runtime count/time window.
     var decision = base == .healthy && settings.connectivity.enabled && !connected ? Decision.connectivityChecking : base
+    // One sample cannot establish that an unknown state has lasted too long.
     if base == .pinUnverified { decision = .pinChecking }
     if base == .healthy && settings.policy == .tun && s.pinnedSelection != nil && s.offlineReason != nil {
         decision = .offline
@@ -122,7 +158,7 @@ func statusReport(settings: Settings, configPath: String?) -> String {
         "version": guardVersion, "policy": settings.policy.rawValue,
         "decision": decision.rawValue, "localDecision": base.rawValue, "explanation": decision.explanation,
         "actionMode": settings.action.mode.rawValue, "countdownSeconds": settings.action.countdownSeconds,
-        "immediateHazard": base.shouldTerminate && (base.isImmediate || s.directHazard),
+        "immediateHazard": decision.shouldTerminate && (decision.isImmediate || s.directHazard),
         "clashRunning": s.clashRunning, "clashPID": monitor.processIdentifier ?? 0, "clashDetection": "kernel-executable-path",
         "coreAvailable": s.coreAvailable, "corePeerPID": s.coreIdentity?.pid ?? 0,
         "directMode": s.directMode, "systemProxy": s.systemProxy, "tun": s.tun, "tunDevice": s.tunDevice ?? "",
@@ -153,7 +189,18 @@ func statusReport(settings: Settings, configPath: String?) -> String {
         report["pinnedGroup"] = pin.group
         report["pinnedSelection"] = s.pinnedSelection ?? "not-verified"
         report["pinnedCheck"] = s.pinnedCheck
+        report["pinnedPortStatus"] = pinnedPortStatus(s, pin: pin)
     }
+    report["systemPathStatus"] = systemPathStatus(s, settings: settings)
+    report["browserStatus"] = [
+        "enabled": settings.targets.browsers.enabled, "action": "notice-only",
+        "usingClaude": first?.browsers.sorted() ?? [], "outsidePin": first?.unsafeBrowsers.sorted() ?? [],
+        "observed": first != nil
+    ] as [String: Any]
+    report["actionPolicy"] = [
+        "mode": settings.action.mode.rawValue, "countdownSeconds": settings.action.countdownSeconds,
+        "cliKillGraceSeconds": settings.action.cliKillGraceSeconds
+    ] as [String: Any]
     if let probe {
         report["proxyReachable"] = connected
         report["websiteReachable"] = probe.reachable

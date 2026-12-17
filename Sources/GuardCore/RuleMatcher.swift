@@ -4,8 +4,6 @@ import Foundation
 struct ClaudeProcessProfile: Equatable {
     /// Representative executable paths; each is simulated as its own flow.
     var paths: [String]
-    /// During enforcement, browser-only routes are handled by connection notices.
-    var noticeOnlyNames = Set<String>()
 
     static func make(targets: TargetSettings, running: [String] = [], includeBrowsers: Bool = true) -> ClaudeProcessProfile {
         var paths = Set(running)
@@ -23,8 +21,8 @@ struct ClaudeProcessProfile: Equatable {
             }
             if !targets.cli.nodeScriptMarkers.isEmpty { paths.insert("/opt/homebrew/bin/node") }
         }
-        var noticeOnlyNames = Set<String>()
-        if targets.browsers.enabled {
+        // During enforcement, browser-only routes are handled by connection notices.
+        if includeBrowsers && targets.browsers.enabled {
             let apps = ["Safari", "Google Chrome", "Chromium", "Microsoft Edge", "Firefox", "Arc",
                         "Brave Browser", "Vivaldi", "Opera", "Dia", "Zen"]
             var candidates = ["/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"]
@@ -37,12 +35,10 @@ struct ClaudeProcessProfile: Equatable {
                 }
             }
             for path in candidates where targets.browsers.pathPatterns.contains(where: { globMatches($0, path) }) {
-                if includeBrowsers { paths.insert(path) }
-                else { noticeOnlyNames.insert((path as NSString).lastPathComponent.lowercased()) }
+                paths.insert(path)
             }
         }
-        noticeOnlyNames.subtract(paths.map { ($0 as NSString).lastPathComponent.lowercased() })
-        return ClaudeProcessProfile(paths: paths.sorted(), noticeOnlyNames: noticeOnlyNames)
+        return ClaudeProcessProfile(paths: paths.sorted())
     }
 }
 
@@ -65,6 +61,11 @@ struct RuleMatcher {
         let process: String?
         var remainingSubdomains = false
         var port: Int? = 443
+
+        var description: String {
+            let place = port == 443 ? "" : " port=\(port.map(String.init) ?? "any")"
+            return "host=\(remainingSubdomains ? "*." : "")\(host)\(place) \(udp ? "udp" : "tcp")"
+        }
     }
 
     indirect enum Condition: Equatable {
@@ -85,6 +86,7 @@ struct RuleMatcher {
     }
 
     let rules: [Rule]
+    static let maximumPorts = 32
     static let blockedTargets: Set<String> = ["REJECT", "REJECT-DROP"]
 
     init(_ raw: [[String: Any]]) {
@@ -113,8 +115,8 @@ struct RuleMatcher {
         case "processnameregex": return .processNameRegex(payload)
         case "processpathregex": return .processPathRegex(payload)
         case "inname":
-            // The dedicated inbound is checked separately against the ordered
-            // listener rules and live connection metadata.
+            // The dedicated listener is bound to the group and skips all rules;
+            // its connections are checked separately.
             return payload == pinnedInboundName ? .never : .opaque
         case "network":
             return ["tcp", "udp"].contains(lower) ? .network(udp: lower == "udp") : .opaque
@@ -255,7 +257,7 @@ struct RuleMatcher {
                 if match == .yes { return .pinned }
                 continue
             }
-            let place = "rule#\(rule.index):\(rule.type) host=\(flow.remainingSubdomains ? "*." : "")\(flow.host) \(flow.udp ? "udp" : "tcp")"
+            let place = "rule#\(rule.index):\(rule.type) " + flow.description
             if Self.blockedTargets.contains(rule.target) {
                 // A block never leaks. Blocking QUIC is the recommended setup and
                 // opaque ad-block lists may stay in front of the Claude rules.
@@ -264,7 +266,7 @@ struct RuleMatcher {
             }
             return match == .yes ? .misrouted(target: rule.target, detail: place) : .unverifiable(detail: place)
         }
-        return .misrouted(target: nil, detail: "no-match host=\(flow.remainingSubdomains ? "*." : "")\(flow.host) \(flow.udp ? "udp" : "tcp")")
+        return .misrouted(target: nil, detail: "no-match " + flow.description)
     }
 
     /// Split the domain space at every literal boundary. For the rest of each
@@ -274,7 +276,7 @@ struct RuleMatcher {
         var suffixes = Set(domains)
         var hosts = Set(domains + domains.map { "api." + $0 })
         var keywords = Set<String>()
-        var udpPorts: Set<Int> = [1, 443]
+        var ports: Set<Int> = [1, 80, 443]
         func collect(_ condition: Condition, examples: Bool) {
             switch condition {
             case .domain(let value), .suffix(let value):
@@ -285,10 +287,10 @@ struct RuleMatcher {
             case .port(let value):
                 // Match results only change at range boundaries. Bound the
                 // number of simulations for large unrelated subscription lists.
-                if skipGroupUDP && udpPorts.count <= 32, let ranges = Self.portRanges(value) {
-                    for range in ranges where udpPorts.count <= 32 {
-                        udpPorts.insert(max(1, range.lowerBound))
-                        if range.upperBound < 65535 { udpPorts.insert(range.upperBound + 1) }
+                if ports.count <= Self.maximumPorts, let ranges = Self.portRanges(value) {
+                    for range in ranges where ports.count <= Self.maximumPorts {
+                        ports.insert(max(1, range.lowerBound))
+                        if range.upperBound < 65535 { ports.insert(range.upperBound + 1) }
                     }
                 }
             case .keyword(let value):
@@ -310,11 +312,11 @@ struct RuleMatcher {
         var uncertain: RuleVerdict?
         var wrong: RuleVerdict?
         let classes = hosts.sorted().map { ($0, false) } + suffixes.sorted().map { ($0, true) }
-        var transports: [(Bool, Int?)] = [(false, 443), (true, 443)]
-        if skipGroupUDP {
-            if udpPorts.count > 32 { transports.append((true, nil)) }
-            else { transports += udpPorts.sorted().filter { $0 != 443 }.map { (true, $0) } }
-        }
+        // Port nil stands for "any other port": rules on ports become possible
+        // matches, so the verdict turns unverifiable instead of wrongly passing.
+        let others: [Int?] = ports.count > Self.maximumPorts ? [80, nil] : ports.sorted().filter { $0 != 443 }
+        var transports: [(Bool, Int?)] = [(false, 443), (true, 443)] + others.map { (false, $0) }
+        if skipGroupUDP { transports += others.map { (true, $0) } }
         for (host, remaining) in classes {
             for (udp, port) in transports {
                 for process in paths {
@@ -361,10 +363,13 @@ final class RuleVerdictCache {
     private var skipGroupUDP = false
     private var directTargets = Set<String>()
     private var cached: RuleVerdict?
+    /// Changes whenever the active rules do.
+    private(set) var revision = 0
 
     func verdict(_ raw: [[String: Any]], domains: [String], group: String, processes: ClaudeProcessProfile,
                  skipGroupUDP: Bool = false, directTargets: Set<String> = ["DIRECT"]) -> RuleVerdict {
         let matcher = RuleMatcher(raw)
+        if matcher.rules != rules { revision += 1 }
         if let cached, matcher.rules == rules, domains == self.domains, group == self.group, processes == self.processes,
            skipGroupUDP == self.skipGroupUDP, directTargets == self.directTargets {
             return cached
