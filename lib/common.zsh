@@ -40,16 +40,31 @@ guard_build() {
 
 # 用新程序对实时代理状态做一次只读检查。
 guard_require_protected() {
-    local binary="$1" settings="$2" report="$3" decision pin detail binding warning
+    local binary="$1" settings="$2" report="$3" decision pin detail binding warning offline selection
     "$binary" --config "$settings" --status > "$report" || return 1
     decision=$(/usr/bin/plutil -extract decision raw -o - "$report") || return 1
     pin=$(/usr/bin/plutil -extract pinnedCheck raw -o - "$report" 2>/dev/null) || pin=''
     binding=$(/usr/bin/plutil -extract listenerCheck raw -o - "$report" 2>/dev/null) || binding=''
     warning=$(/usr/bin/plutil -extract warning raw -o - "$report" 2>/dev/null) || warning=''
-    [[ "$decision" == protected && "$pin" == ok && "$binding" == verified && -z "$warning" ]] && return 0
+    offline=$(/usr/bin/plutil -extract offlineReason raw -o - "$report" 2>/dev/null) || offline=''
+    selection=$(/usr/bin/plutil -extract pinnedSelection raw -o - "$report" 2>/dev/null) || selection=''
+    if [[ -z "$warning" && -z "$offline" && -n "$selection" && "$selection" != (REJECT|not-verified) ]]; then
+        if [[ "$decision" == protected && "$pin" == ok && "$binding" == verified ]]; then
+            print -r -- '专用入口已由现有连接核验。'
+            return 0
+        fi
+        # 没有连接时不主动探测，只能确认静态配置，不能说入口已核验。
+        if [[ "$decision" == configured-awaiting-connection && "$pin" == awaiting-connection && "$binding" == awaiting-connection ]]; then
+            print -r -- '专用入口待连接核验：节点、规则、TUN 和端口归属均已通过，但还没有连接能证实入口绑定。'
+            print -r -- 'Claude Code 首次经专用端口联网时，Guard 会自动核验。绑定不符会按当前动作模式处理。'
+            return 0
+        fi
+    fi
     detail=$(/usr/bin/plutil -extract verificationDetail raw -o - "$report" 2>/dev/null) || detail=''
     print -u2 -r -- "当前检查未通过：$(/usr/bin/plutil -extract explanation raw -o - "$report")（$decision${pin:+，$pin}${detail:+，$detail}）"
     print -u2 -r -- "专用入口核验结果为 ${binding:-未知}${warning:+，告警为 $warning}。"
+    [[ "$offline" == selector-reject ]] && print -u2 '专用组当前选中 REJECT，请先在 Clash Verge 中选择节点。'
+    [[ "$detail" == listener:outdated-clash-script ]] && print -u2 '生效规则仍来自旧版 Clash 脚本，请先换成本目录的 Claude-Clash/clash-verge.js。'
     print -u2 '请检查 Clash Verge 的规则模式、TUN、专用入口、策略组、节点名称和分流规则。请使用配套的新版 Clash 脚本。'
     return 1
 }

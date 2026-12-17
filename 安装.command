@@ -138,17 +138,23 @@ guard_prepare_settings "$temporary_directory/merged.json" "$temporary_directory/
 print -r -- "本次配置来源为 $settings_source"
 action_mode=$(/usr/bin/plutil -extract action.mode raw -o - "$temporary_directory/settings.json")
 cli_enabled=$(/usr/bin/plutil -extract targets.cli.enabled raw -o - "$temporary_directory/settings.json")
-print -r -- "生效模式为 $action_mode，Claude Code 监测为 $cli_enabled。"
+print -r -- '----------------------------------------'
 if [[ "$action_mode" == alert-only ]]; then
-    print -r -- '仅提醒模式不会退出 Claude。确认设置后可在安装目录的 settings.json 中启用 enforce。'
+    print -r -- '【注意】生效模式：alert-only（仅提醒）'
+    print -r -- '保护失效时只发通知，不会退出 Claude，流量可能继续泄漏。'
+    print -r -- '这是配置文件中的明确设置，已保留。要自动退出，请把 action.mode 改为 enforce。'
 else
-    print -r -- '强制模式下，已确认的直连风险会立即触发退出，普通故障按配置倒计时。'
+    print -r -- "生效模式：$action_mode（自动退出，默认）"
+    print -r -- '检测到直连风险，或持续无法核验时，立即退出 Claude。其他故障按配置倒计时。'
+    print -r -- '检测和退出需要时间，不能保证零泄漏。只想接收提醒，请把 action.mode 改为 alert-only。'
 fi
+print -r -- "Claude Code 监测：$cli_enabled"
+print -r -- '----------------------------------------'
 guard_require_protected "$new_binary" "$temporary_directory/settings.json" "$temporary_directory/status.json"
 guard_write_agent "$temporary_directory/agent.plist" "$GUARD_DIRECTORY"
 
 if (( check_only )); then
-    print -r -- '检查通过：程序可运行、专用代理路径有效、后台配置有效。本次未安装，也未退出任何应用。'
+    print -r -- '检查通过：程序可运行、代理配置符合要求、后台配置有效。本次未安装，也未退出任何应用。'
     exit 0
 fi
 
