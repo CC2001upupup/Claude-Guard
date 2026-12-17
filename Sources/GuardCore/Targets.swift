@@ -8,8 +8,9 @@ struct CLIProcess: Equatable {
 }
 
 struct ProcessTable {
-    var list: () -> [pid_t] = allProcessIDs
-    var path: (pid_t) -> String? = executablePath
+    var list: () -> [pid_t] = userProcessIDs
+    // No signal-0 check here: `owner` already limits the result to this user.
+    var path: (pid_t) -> String? = kernelExecutablePath
     var owner: (pid_t) -> uid_t? = processOwner
     var arguments: (pid_t) -> [String]? = processArguments
 }
