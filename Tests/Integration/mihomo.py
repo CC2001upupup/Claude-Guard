@@ -10,6 +10,7 @@ user's controller, configuration or processes.
 """
 from copy import deepcopy
 import json
+import re
 import os
 from pathlib import Path
 import select
@@ -89,7 +90,8 @@ class Guard:
     def stop(self):
         self.send({"stop": True})
         output = self.process.communicate(timeout=30)[0]
-        assert self.process.returncode == 0 and "1 test passed" in output, output
+        # Swift Testing prints "1 test passed" or, in newer toolchains, "1 test in 1 suite passed".
+        assert self.process.returncode == 0 and re.search(r"\b1 test (?:in \d+ suites? )?passed", output), output
 
 
 def run(work, primary, backup, direct_sink):
