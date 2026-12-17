@@ -1,0 +1,16 @@
+{
+  "policy": "tun",
+  "socketPath": "auto",
+  "connectivity": {
+    "enabled": false
+  },
+  "pinnedProxy": {
+    "port": 17897,
+    "group": "CLAUDE_PROXY_OR_BLOCK",
+    "nodeType": "Vless",
+    "allowedNodes": [
+      "REPLACE_WITH_PRIMARY_NODE",
+      "REPLACE_WITH_BACKUP_NODE"
+    ]
+  }
+}

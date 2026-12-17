@@ -1,0 +1,7 @@
+/settings.json
+/bin/
+/.build/
+/Backups/
+*.log
+.DS_Store
+*.xcuserstate
