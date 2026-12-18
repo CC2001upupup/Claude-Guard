@@ -9,7 +9,8 @@ interface="${1:-}"
 tool="${0:A:h:h:h}/firewall/claude-guard-firewall"
 socket="/var/run/clash-verge-service/users/$(id -u "$SUDO_USER")/verge-mihomo.sock"
 work=$(mktemp -d /tmp/claude-guard-p21.XXXXXXXX); chmod 755 "$work"
-results="$PWD/p2-1-fault-$(date +%Y%m%d-%H%M%S).txt"
+logs="${0:A:h}/logs"; [[ -d "$logs" ]] || { mkdir -p "$logs"; chown "$SUDO_USER" "$logs"; }
+results="$logs/p2-1-fault-$(date +%Y%m%d-%H%M%S).txt"
 raw="${results%.txt}-raw.txt"
 watchdog=''; loaded=0; capture=''; failed=0; unknown=0
 cleanup() {

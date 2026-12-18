@@ -13,7 +13,8 @@ for address in $addresses; do
     [[ "$address" != 160.79.* && "$address" != 2607:6bc0:* ]] || { print -u2 '不能用 Claude 的地址做测试。'; exit 1; }
 done
 work=$(mktemp -d /tmp/claude-guard-p20.XXXXXXXX); chmod 755 "$work"
-results="$PWD/p2-0-$(date +%Y%m%d-%H%M%S).txt"
+logs="$here/logs"; [[ -d "$logs" ]] || { mkdir -p "$logs"; chown "$SUDO_USER" "$logs"; }
+results="$logs/p2-0-$(date +%Y%m%d-%H%M%S).txt"
 raw="${results%.txt}-raw.txt"
 watchdog=''; capture=''; held=()
 cleanup() {

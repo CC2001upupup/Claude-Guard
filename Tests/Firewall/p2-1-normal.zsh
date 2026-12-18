@@ -8,7 +8,8 @@ minutes="${1:-5}"
 (( EUID == 0 )) && [[ -n "${SUDO_USER:-}" && "$minutes" == <1-30> ]] || { sed -n '2,4p' "$0"; exit 1; }
 tool="${0:A:h:h:h}/firewall/claude-guard-firewall"
 anchor='com.apple/900.claude-guard'
-results="$PWD/p2-1-$(date +%Y%m%d-%H%M%S).txt"
+logs="${0:A:h}/logs"; [[ -d "$logs" ]] || { mkdir -p "$logs"; chown "$SUDO_USER" "$logs"; }
+results="$logs/p2-1-$(date +%Y%m%d-%H%M%S).txt"
 watchdog=''; failed=0; loaded=0
 cleanup() {
     local code=$? timer
