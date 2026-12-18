@@ -140,6 +140,8 @@ final class GuardDaemon {
         }
         for app in targets.desktop {
             let pid = app.processIdentifier
+            // An app that has just quit reports pid -1.
+            if pid <= 0 || app.isTerminated { continue }
             log("Force quitting target pid=\(pid) reason=\(reason)")
             if !app.forceTerminate() && !app.isTerminated {
                 log("Force quit request failed pid=\(pid); will retry on next check")

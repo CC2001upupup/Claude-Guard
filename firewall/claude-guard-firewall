@@ -1,0 +1,224 @@
+#!/bin/zsh
+# 限制从物理网卡直连 Anthropic 自有网段（方案 B3，实验中）。
+# 不覆盖：DNS 查询、第三方托管的主机、经其他 VPN 隧道离开的流量、Clash 选错节点。
+set -euo pipefail
+umask 022
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export LC_ALL=C
+
+# AS399358 在 2026-12-17 对外宣告的前缀。只能改本文件，不接受外部传入。
+RANGES=(160.79.104.0/23 2607:6bc0::/48)
+# 主规则集自带 com.apple/* 锚点，放在它下面就不用修改 /etc/pf.conf。
+ANCHOR='com.apple/900.claude-guard'
+LABEL='local.claude-guard.firewall'
+
+PFCTL=/sbin/pfctl
+NETSTAT=/usr/sbin/netstat
+IFCONFIG=/sbin/ifconfig
+LAUNCHCTL=/bin/launchctl
+PREFIX=''
+# 离线测试用替身代替系统命令。以 root 运行时一律忽略。
+if (( EUID != 0 )) && [[ -n "${CLAUDE_GUARD_FW_TEST:-}" ]]; then
+    PREFIX="$CLAUDE_GUARD_FW_TEST"
+    PFCTL="$PREFIX/pfctl"
+    NETSTAT="$PREFIX/netstat"
+    IFCONFIG="$PREFIX/ifconfig"
+    LAUNCHCTL="$PREFIX/launchctl"
+fi
+INSTALL_DIRECTORY="$PREFIX/Library/Application Support/ClaudeGuardFirewall"
+DAEMON="$PREFIX/Library/LaunchDaemons/$LABEL.plist"
+TOKEN="$PREFIX/var/run/claude-guard-firewall.token"
+
+fail() { print -u2 -r -- "$1"; exit 1; }
+need_root() { (( EUID == 0 )) || [[ -n "$PREFIX" ]] || fail "此操作需要管理员权限，请用 sudo 运行。"; }
+
+# 预先写出常见物理接口名，包括目前不存在的，便于覆盖后插的网卡〔待实测〕。
+# 不含 utun：Clash 的 TUN 和其他 VPN 都走那里。
+interfaces() {
+    local index
+    for index in {0..31}; do print -r -- "en$index"; done
+    for index in {0..9} {100..109}; do print -r -- "bridge$index"; done
+    for index in {0..3}; do print -r -- "pdp_ip$index"; done
+}
+
+rules() {
+    local -a targets names
+    targets=("$@")
+    (( $#targets )) || targets=($RANGES)
+    names=($(interfaces))
+    print -r -- "table <claude_guard> const { ${(j:, :)targets} }"
+    print -r -- "block return out quick on { ${(j:, :)names} } from any to <claude_guard>"
+}
+
+# 正常代理时，不应有连接从物理网卡直达这些网段。
+# 已有这种连接，说明正在直连，或者代理节点自己就在网段内。
+# 只看当前连接，没有发现不代表所有节点都不冲突。
+# 本机地址属于隧道或回环接口的不算，规则本来也不管这些接口。查不到归属的仍然算。
+direct_connections() {
+    local elsewhere
+    elsewhere=$("$IFCONFIG" | /usr/bin/awk '
+        /^[a-z]/ { name = $1; sub(/:$/, "", name); physical = name ~ /^(en|bridge|pdp_ip)[0-9]+$/ }
+        /^[ \t]+inet6? / && !physical { print $2 }')
+    "$NETSTAT" -anlW -p tcp | ELSEWHERE="$elsewhere" /usr/bin/awk '
+        BEGIN { count = split(ENVIRON["ELSEWHERE"], list, "\n"); for (i = 1; i <= count; i++) skip[list[i]] = 1 }
+        $1 ~ /^tcp/ && $6 == "ESTABLISHED" {
+            address = $4; sub(/\.[0-9]+$/, "", address)
+            if (address in skip || address ~ /^198\.1[89]\./ || address ~ /^127\./) next
+            if ($5 ~ /^160\.79\.10[45]\./ || $5 ~ /^2607:6bc0:(:|0:|0000:)/) print $4 " -> " $5
+        }'
+}
+
+has_rules() { [[ -n "$("$PFCTL" -a "$ANCHOR" -s rules 2>/dev/null)" ]]; }
+pf_enabled() { "$PFCTL" -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled'; }
+loaded() { has_rules && pf_enabled; }
+
+release_token() {
+    local token
+    [[ -s "$TOKEN" ]] || return 0
+    token=$(/bin/cat "$TOKEN")
+    [[ "$token" == <-> ]] && { "$PFCTL" -X "$token" 2>/dev/null || true; }
+    /bin/rm -f "$TOKEN"
+}
+
+# 其他规则集留下的连接状态会绕过新规则。只清除发往拦截地址的状态，不动其他连接。
+clear_states() {
+    local target any
+    for target in "$@"; do
+        [[ "$target" == *:* ]] && any='::/0' || any='0.0.0.0/0'
+        "$PFCTL" -k "$any" -k "$target" 2>/dev/null || print -u2 -r -- "提醒：没能清除发往 $target 的旧连接状态，已有连接可能暂时不受新规则约束。"
+    done
+}
+
+turn_on() {
+    local file output token
+    local -a targets
+    targets=("$@")
+    (( $#targets )) || targets=($RANGES)
+    file=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/claude-guard-fw.XXXXXXXX")
+    rules $targets > "$file"
+    if ! "$PFCTL" -n -a "$ANCHOR" -f "$file" 2>/dev/null; then
+        /bin/rm -f "$file"; fail '规则没有通过语法检查，未装载。'
+    fi
+    if ! "$PFCTL" -a "$ANCHOR" -f "$file" 2>/dev/null; then
+        /bin/rm -f "$file"; turn_off; fail '规则装载失败，已撤销。'
+    fi
+    /bin/rm -f "$file"
+    # PF 被其他程序强制停用后，旧令牌已经失效，要重新取。
+    pf_enabled || release_token
+    # PF 按引用计数启用。只取一次令牌，撤销时只归还自己的。
+    if [[ ! -s "$TOKEN" ]]; then
+        output=$("$PFCTL" -E 2>&1) || { turn_off; fail 'PF 启用失败，已撤销。'; }
+        token=$(print -r -- "$output" | /usr/bin/awk '/^Token/ { print $NF }')
+        [[ "$token" == <-> ]] || { turn_off; fail '没有取得 PF 令牌，已撤销规则。请运行 sudo pfctl -s References 检查。'; }
+        print -r -- "$token" > "$TOKEN"
+    fi
+    loaded || { turn_off; fail '装载后核对失败，已撤销。'; }
+    clear_states $targets
+}
+
+# 只清理自己的锚点和令牌。不动全局状态表，也不停用整个 PF。
+turn_off() {
+    "$PFCTL" -a "$ANCHOR" -F rules 2>/dev/null || true
+    "$PFCTL" -a "$ANCHOR" -t claude_guard -T kill 2>/dev/null || true
+    release_token
+    ! has_rules || { print -u2 '规则仍未清除，请重试。'; return 1; }
+}
+
+require_no_conflict() {
+    local found
+    found=$(direct_connections)
+    [[ -z "$found" ]] && return 0
+    print -u2 -r -- "$found"
+    fail '以上连接正从物理网卡直达拦截网段。可能正在直连，也可能是代理节点在网段内。未装载规则。'
+}
+
+write_daemon() {
+    /bin/cat > "$1" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$LABEL</string>
+<key>ProgramArguments</key><array><string>$INSTALL_DIRECTORY/claude-guard-firewall</string><string>ensure</string></array>
+<key>RunAtLoad</key><true/>
+<key>StartInterval</key><integer>60</integer>
+</dict></plist>
+PLIST
+}
+
+usage() {
+    print -r -- '用法：claude-guard-firewall <命令>
+  rules            显示将要装载的规则，不需要管理员权限
+  check            检查规则语法和现有直连，不需要管理员权限
+  on | off         装载或撤销规则，重启后不保留
+  status           显示规则是否生效
+  test 地址…       只拦截指定的测试地址，不拦 Claude 网段，用 off 撤销
+  install          安装为开机服务
+  uninstall        停用服务，撤销规则，移除文件'
+}
+
+command="${1:-}"
+(( $# )) && shift
+case "$command" in
+    rules) rules ;;
+    check)
+        file=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/claude-guard-fw.XXXXXXXX")
+        trap '/bin/rm -f "$file"' EXIT
+        rules > "$file"
+        "$PFCTL" -n -f "$file" 2>/dev/null || fail '规则没有通过语法检查。'
+        require_no_conflict
+        print -r -- '检查通过：规则语法正确，目前没有从物理网卡直达该网段的连接。未装载规则。'
+        ;;
+    on) need_root; require_no_conflict; turn_on; print -r -- '已装载。撤销请运行 off。' ;;
+    # 服务每分钟调用一次。规则仍在时不做任何事。
+    ensure) need_root; loaded && [[ -s "$TOKEN" ]] || turn_on ;;
+    off)
+        need_root
+        turn_off
+        print -r -- '已撤销本工具的规则。'
+        [[ ! -e "$DAEMON" ]] || print -r -- '开机服务仍在，一分钟内会重新装载。要彻底停用请运行 uninstall。'
+        ;;
+    status)
+        need_root
+        if loaded; then print -r -- '规则已装载，PF 已启用。'; else print -r -- '规则未生效。'; exit 3; fi
+        "$PFCTL" -a "$ANCHOR" -v -s rules 2>/dev/null | /usr/bin/awk '/Packets:/ { packets += $5 } END { print "累计拦截的包：" packets + 0 }'
+        ;;
+    test)
+        need_root
+        (( $# )) || fail '请给出测试地址。'
+        for address in "$@"; do
+            [[ "$address" =~ '^[0-9]+(\.[0-9]+){3}$' || ( "$address" == *:* && "$address" =~ '^[0-9a-fA-F:]+$' ) ]] || fail "不是单个 IP 地址：$address"
+        done
+        [[ ! -e "$DAEMON" ]] || fail '开机服务已安装，请先 uninstall 再测试。'
+        ! has_rules || fail '已经装载了规则，测试会把它替换掉。请先运行 off。'
+        turn_on "$@"
+        print -r -- '测试规则已装载，只影响给出的地址。'
+        ;;
+    install)
+        need_root
+        [[ ! -e "$INSTALL_DIRECTORY" && ! -e "$DAEMON" ]] || fail '已经安装过。请先运行 uninstall。'
+        require_no_conflict
+        turn_on
+        trap 'code=$?; if (( code )); then "$LAUNCHCTL" bootout "system/$LABEL" 2>/dev/null || true; /bin/rm -f "$DAEMON" "$INSTALL_DIRECTORY/claude-guard-firewall"; /bin/rmdir "$INSTALL_DIRECTORY" 2>/dev/null || true; turn_off || true; print -u2 "安装未完成，已撤销。"; fi' EXIT
+        /bin/mkdir -p "$INSTALL_DIRECTORY"
+        /bin/cp "${0:A}" "$INSTALL_DIRECTORY/claude-guard-firewall"
+        write_daemon "$DAEMON"
+        if (( EUID == 0 )); then /usr/sbin/chown -R root:wheel "$INSTALL_DIRECTORY" "$DAEMON"; fi
+        /bin/chmod 755 "$INSTALL_DIRECTORY" "$INSTALL_DIRECTORY/claude-guard-firewall"
+        /bin/chmod 644 "$DAEMON"
+        "$LAUNCHCTL" bootstrap system "$DAEMON"
+        print -r -- '已安装，开机会自动装载。'
+        ;;
+    uninstall)
+        need_root
+        # 先停服务，避免规则撤销后又被装回。
+        if "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1; then
+            "$LAUNCHCTL" bootout "system/$LABEL" || fail '服务没有停下，未做其他更改。'
+        fi
+        /bin/rm -f "$DAEMON"
+        turn_off
+        /bin/rm -f "$INSTALL_DIRECTORY/claude-guard-firewall"
+        /bin/rmdir "$INSTALL_DIRECTORY" 2>/dev/null || true
+        print -r -- '已停用服务并撤销规则。'
+        ;;
+    *) usage; [[ "$command" == (help|--help|-h) ]] || exit 1 ;;
+esac

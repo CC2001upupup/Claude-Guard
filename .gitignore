@@ -11,3 +11,6 @@
 *.log
 .DS_Store
 *.xcuserstate
+p2-0-*.txt
+p2-1-*.txt
+/Tests/Firewall/logs/
